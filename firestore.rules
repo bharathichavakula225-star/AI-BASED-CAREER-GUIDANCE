@@ -1,0 +1,644 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection health check document (non-sensitive ping)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'bharathichavakula225@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isCounselor() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'counselor' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 120));
+    }
+
+    function canAccessStudent(studentUid) {
+      return isOwner(studentUid) || isAdmin() || (
+        exists(/databases/$(database)/documents/student_profiles/$(studentUid)) && (
+          get(/databases/$(database)/documents/student_profiles/$(studentUid)).data.linkedGuardianUid == request.auth.uid ||
+          (get(/databases/$(database)/documents/student_profiles/$(studentUid)).data.linkedCounselorUid == request.auth.uid && isCounselor())
+        )
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'preferredLanguage', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'requestedRole', 'preferredLanguage', 'active', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role in ['student', 'parent', 'counselor', 'admin'] &&
+        (!('requestedRole' in data) || data.requestedRole in ['student', 'parent', 'counselor']) &&
+        data.preferredLanguage in ['en', 'te'] &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'guardianContactEmail', 'schoolName', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        (!('guardianContactEmail' in data) || (data.guardianContactEmail is string && data.guardianContactEmail.size() <= 200)) &&
+        (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 150)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentProfile(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'classLevel', 'board', 'state', 'district', 'preferredLanguage', 'consentStatus', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'displayName', 'classLevel', 'board', 'state', 'district', 'preferredLanguage',
+          'schoolName', 'interests', 'favouriteSubjects', 'hobbies', 'learningPreferences',
+          'strengths', 'aspirations', 'guardianLinkCode', 'linkedGuardianUid', 'linkedCounselorUid',
+          'consentStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.classLevel in ['9', '10'] &&
+        data.board is string && data.board.size() >= 2 && data.board.size() <= 80 &&
+        data.state is string && data.state.size() >= 2 && data.state.size() <= 80 &&
+        data.district is string && data.district.size() >= 2 && data.district.size() <= 80 &&
+        data.preferredLanguage in ['en', 'te'] &&
+        (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 150)) &&
+        (!('interests' in data) || isBoundedStringList(data.interests, 10)) &&
+        (!('favouriteSubjects' in data) || isBoundedStringList(data.favouriteSubjects, 10)) &&
+        (!('hobbies' in data) || isBoundedStringList(data.hobbies, 10)) &&
+        (!('learningPreferences' in data) || isBoundedStringList(data.learningPreferences, 8)) &&
+        (!('strengths' in data) || isBoundedStringList(data.strengths, 10)) &&
+        (!('aspirations' in data) || (data.aspirations is string && data.aspirations.size() <= 500)) &&
+        (!('guardianLinkCode' in data) || (data.guardianLinkCode is string && data.guardianLinkCode.size() >= 6 && data.guardianLinkCode.size() <= 20 && data.guardianLinkCode.matches('^[A-Z0-9_\\-]+$'))) &&
+        (!('linkedGuardianUid' in data) || data.linkedGuardianUid == '' || isValidId(data.linkedGuardianUid)) &&
+        (!('linkedCounselorUid' in data) || data.linkedCounselorUid == '' || isValidId(data.linkedCounselorUid)) &&
+        data.consentStatus in ['pending', 'verified', 'withdrawn'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGuardianLink(data) {
+      return data.keys().hasAll(['linkCode', 'studentUid', 'studentDisplayName', 'classLevel', 'createdAt']) &&
+        data.keys().hasOnly(['linkCode', 'studentUid', 'studentDisplayName', 'classLevel', 'createdAt']) &&
+        data.linkCode is string && data.linkCode.size() >= 6 && data.linkCode.size() <= 20 && data.linkCode.matches('^[A-Z0-9_\\-]+$') &&
+        isValidId(data.studentUid) &&
+        data.studentDisplayName is string && data.studentDisplayName.size() >= 1 && data.studentDisplayName.size() <= 100 &&
+        data.classLevel in ['9', '10'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGuardianConsent(data) {
+      return data.keys().hasAll(['studentUid', 'guardianUid', 'guardianName', 'relationship', 'verificationMethod', 'consentStatus', 'dpdpNoticeVersion', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['studentUid', 'studentDisplayName', 'guardianUid', 'guardianName', 'relationship', 'verificationMethod', 'consentStatus', 'dpdpNoticeVersion', 'consentScope', 'createdAt', 'updatedAt']) &&
+        isValidId(data.studentUid) &&
+        isValidId(data.guardianUid) &&
+        data.guardianName is string && data.guardianName.size() >= 1 && data.guardianName.size() <= 100 &&
+        (!('studentDisplayName' in data) || (data.studentDisplayName is string && data.studentDisplayName.size() <= 100)) &&
+        data.relationship in ['parent', 'legal_guardian'] &&
+        data.verificationMethod in ['link_code_and_google_auth', 'counselor_assisted_verification'] &&
+        data.consentStatus in ['pending', 'granted', 'withdrawn'] &&
+        data.dpdpNoticeVersion is string && data.dpdpNoticeVersion.size() >= 1 && data.dpdpNoticeVersion.size() <= 30 &&
+        (!('consentScope' in data) || isBoundedStringList(data.consentScope, 6)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentAnswer(data) {
+      return data.keys().hasAll(['studentUid', 'assessmentId', 'classLevel', 'status', 'currentQuestionIndex', 'answers', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['studentUid', 'authorizedGuardianUid', 'authorizedCounselorUid', 'assessmentId', 'classLevel', 'status', 'currentQuestionIndex', 'answers', 'createdAt', 'updatedAt']) &&
+        isValidId(data.studentUid) &&
+        (!('authorizedGuardianUid' in data) || data.authorizedGuardianUid == '' || isValidId(data.authorizedGuardianUid)) &&
+        (!('authorizedCounselorUid' in data) || data.authorizedCounselorUid == '' || isValidId(data.authorizedCounselorUid)) &&
+        isValidId(data.assessmentId) &&
+        data.classLevel in ['9', '10'] &&
+        data.status in ['in_progress', 'completed'] &&
+        data.currentQuestionIndex is number && data.currentQuestionIndex >= 0 && data.currentQuestionIndex <= 100 &&
+        data.answers is map && data.answers.size() <= 60 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssessmentResult(data) {
+      return data.keys().hasAll(['studentUid', 'assessmentId', 'classLevel', 'dimensionScores', 'overallCoverage', 'confidenceLevel', 'limitationsNote', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['studentUid', 'authorizedGuardianUid', 'authorizedCounselorUid', 'assessmentId', 'classLevel', 'dimensionScores', 'overallCoverage', 'confidenceLevel', 'limitationsNote', 'createdAt', 'updatedAt']) &&
+        isValidId(data.studentUid) &&
+        (!('authorizedGuardianUid' in data) || data.authorizedGuardianUid == '' || isValidId(data.authorizedGuardianUid)) &&
+        (!('authorizedCounselorUid' in data) || data.authorizedCounselorUid == '' || isValidId(data.authorizedCounselorUid)) &&
+        isValidId(data.assessmentId) &&
+        data.classLevel in ['9', '10'] &&
+        data.dimensionScores is map && data.dimensionScores.size() <= 12 &&
+        data.overallCoverage is number && data.overallCoverage >= 0 && data.overallCoverage <= 100 &&
+        data.confidenceLevel in ['low', 'moderate', 'high'] &&
+        data.limitationsNote is string && data.limitationsNote.size() <= 600 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRecommendation(data) {
+      return data.keys().hasAll(['studentUid', 'resultId', 'careerId', 'matchScore', 'confidence', 'coverage', 'contributingFactors', 'limitations', 'createdAt']) &&
+        data.keys().hasOnly(['studentUid', 'authorizedGuardianUid', 'authorizedCounselorUid', 'resultId', 'careerId', 'matchScore', 'confidence', 'coverage', 'contributingFactors', 'limitations', 'createdAt']) &&
+        isValidId(data.studentUid) &&
+        (!('authorizedGuardianUid' in data) || data.authorizedGuardianUid == '' || isValidId(data.authorizedGuardianUid)) &&
+        (!('authorizedCounselorUid' in data) || data.authorizedCounselorUid == '' || isValidId(data.authorizedCounselorUid)) &&
+        isValidId(data.resultId) &&
+        isValidId(data.careerId) &&
+        data.matchScore is number && data.matchScore >= 0 && data.matchScore <= 100 &&
+        data.confidence in ['low', 'moderate', 'high'] &&
+        data.coverage is number && data.coverage >= 0 && data.coverage <= 100 &&
+        isBoundedStringList(data.contributingFactors, 8) &&
+        data.limitations is string && data.limitations.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSavedCareer(data) {
+      return data.keys().hasAll(['studentUid', 'careerId', 'createdAt']) &&
+        data.keys().hasOnly(['studentUid', 'careerId', 'notes', 'createdAt']) &&
+        isValidId(data.studentUid) &&
+        isValidId(data.careerId) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRoadmap(data) {
+      return data.keys().hasAll(['studentUid', 'careerId', 'title', 'stages', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['studentUid', 'authorizedGuardianUid', 'authorizedCounselorUid', 'careerId', 'title', 'stages', 'alternateRoutes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.studentUid) &&
+        (!('authorizedGuardianUid' in data) || data.authorizedGuardianUid == '' || isValidId(data.authorizedGuardianUid)) &&
+        (!('authorizedCounselorUid' in data) || data.authorizedCounselorUid == '' || isValidId(data.authorizedCounselorUid)) &&
+        isValidId(data.careerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.stages is list && data.stages.size() <= 8 &&
+        (!('alternateRoutes' in data) || (data.alternateRoutes is list && data.alternateRoutes.size() <= 5)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['studentUid', 'resultId', 'title', 'exploratoryDisclaimer', 'summaryData', 'createdAt']) &&
+        data.keys().hasOnly(['studentUid', 'authorizedGuardianUid', 'authorizedCounselorUid', 'resultId', 'title', 'exploratoryDisclaimer', 'summaryData', 'createdAt']) &&
+        isValidId(data.studentUid) &&
+        (!('authorizedGuardianUid' in data) || data.authorizedGuardianUid == '' || isValidId(data.authorizedGuardianUid)) &&
+        (!('authorizedCounselorUid' in data) || data.authorizedCounselorUid == '' || isValidId(data.authorizedCounselorUid)) &&
+        isValidId(data.resultId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.exploratoryDisclaimer is string && data.exploratoryDisclaimer.size() <= 500 &&
+        data.summaryData is map && data.summaryData.size() <= 20 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCounselorFeedback(data) {
+      return data.keys().hasAll(['studentUid', 'counselorUid', 'counselorName', 'feedbackText', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['studentUid', 'authorizedGuardianUid', 'counselorUid', 'counselorName', 'reportId', 'feedbackText', 'recommendedNextSteps', 'createdAt', 'updatedAt']) &&
+        isValidId(data.studentUid) &&
+        (!('authorizedGuardianUid' in data) || data.authorizedGuardianUid == '' || isValidId(data.authorizedGuardianUid)) &&
+        isValidId(data.counselorUid) &&
+        data.counselorName is string && data.counselorName.size() >= 1 && data.counselorName.size() <= 100 &&
+        (!('reportId' in data) || isValidId(data.reportId)) &&
+        data.feedbackText is string && data.feedbackText.size() >= 1 && data.feedbackText.size() <= 1500 &&
+        (!('recommendedNextSteps' in data) || isBoundedStringList(data.recommendedNextSteps, 6)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorRole', 'action', 'targetCollection', 'targetId', 'createdAt']) &&
+        data.keys().hasOnly(['actorUid', 'actorRole', 'action', 'targetCollection', 'targetId', 'details', 'createdAt']) &&
+        isValidId(data.actorUid) &&
+        data.actorRole in ['student', 'parent', 'counselor', 'admin'] &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 100 &&
+        data.targetCollection is string && data.targetCollection.size() >= 1 && data.targetCollection.size() <= 80 &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+        (!('details' in data) || (data.details is string && data.details.size() <= 400)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAiUsage(data) {
+      return data.keys().hasAll(['userUid', 'serviceType', 'language', 'model', 'promptChars', 'responseChars', 'latencyMs', 'cached', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['userUid', 'serviceType', 'language', 'model', 'promptChars', 'responseChars', 'latencyMs', 'cached', 'status', 'createdAt']) &&
+        isValidId(data.userUid) &&
+        data.serviceType in ['mentor', 'explain', 'report', 'education_guidance'] &&
+        data.language in ['en', 'te'] &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 80 &&
+        data.promptChars is number && data.promptChars >= 0 && data.promptChars <= 500000 &&
+        data.responseChars is number && data.responseChars >= 0 && data.responseChars <= 500000 &&
+        data.latencyMs is number && data.latencyMs >= 0 && data.latencyMs <= 300000 &&
+        data.cached is bool &&
+        data.status in ['success', 'error', 'rate_limited'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminCatalogDoc(data) {
+      return data.keys().size() <= 30 &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Admin Marker Collection ---
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    // --- Users & Isolated PII ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().role in ['student', 'parent'] ||
+          (isAdmin() && incoming().role in ['student', 'parent', 'counselor', 'admin'])
+        );
+      allow update: if isValidId(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().active == existing().active &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLanguage', 'requestedRole', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      match /private/info {
+        allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == userId &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'guardianContactEmail', 'schoolName', 'updatedAt']);
+        allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // --- Student Profiles ---
+    match /student_profiles/{studentId} {
+      allow get: if isValidId(studentId) && canAccessStudent(studentId);
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.linkedGuardianUid == request.auth.uid ||
+          (resource.data.linkedCounselorUid == request.auth.uid && isCounselor())
+        )
+      );
+      allow create: if isValidId(studentId) &&
+        isOwner(studentId) &&
+        isValidStudentProfile(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(studentId) &&
+        isValidStudentProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(studentId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'classLevel', 'board', 'state', 'district', 'preferredLanguage',
+              'schoolName', 'interests', 'favouriteSubjects', 'hobbies', 'learningPreferences',
+              'strengths', 'aspirations', 'guardianLinkCode', 'linkedCounselorUid', 'updatedAt'
+            ])
+          ) ||
+          (
+            isSignedIn() &&
+            existing().guardianLinkCode == incoming().guardianLinkCode &&
+            (existing().linkedGuardianUid == null || existing().linkedGuardianUid == '' || existing().linkedGuardianUid == request.auth.uid) &&
+            incoming().linkedGuardianUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['linkedGuardianUid', 'consentStatus', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(studentId) && (isOwner(studentId) || isAdmin());
+    }
+
+    // --- Guardian Link Codes (Secret Lookup: Get Only, No List) ---
+    match /guardian_links/{linkCode} {
+      allow get: if isValidId(linkCode) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(linkCode) &&
+        isOwner(incoming().studentUid) &&
+        isValidGuardianLink(incoming()) &&
+        incoming().linkCode == linkCode &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(linkCode) && (isOwner(existing().studentUid) || isAdmin());
+    }
+
+    // --- Guardian Consents (DPDP Act Workflow) ---
+    match /guardian_consents/{consentId} {
+      allow get: if isValidId(consentId) && (isAdmin() || isOwner(existing().studentUid) || isOwner(existing().guardianUid));
+      allow list: if isAdmin() || (
+        isSignedIn() && (resource.data.studentUid == request.auth.uid || resource.data.guardianUid == request.auth.uid)
+      );
+      allow create: if isValidId(consentId) &&
+        isSignedIn() &&
+        isValidGuardianConsent(incoming()) &&
+        incoming().guardianUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/student_profiles/$(incoming().studentUid)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(consentId) &&
+        isValidGuardianConsent(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().guardianUid == existing().guardianUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(existing().guardianUid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['consentStatus', 'consentScope', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(consentId) && (isAdmin() || isOwner(existing().studentUid));
+    }
+
+    // --- Reference Educational Catalogs (Read Public/Signed-in, Write Admin Only) ---
+    match /assessments/{assessmentId} {
+      allow get: if isValidId(assessmentId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(assessmentId) && isAdmin() && (request.method == 'delete' || (isValidAdminCatalogDoc(incoming()) && incoming().updatedAt == request.time));
+    }
+
+    match /questions/{questionId} {
+      allow get: if isValidId(questionId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update, delete: if isValidId(questionId) && isAdmin() && (request.method == 'delete' || (isValidAdminCatalogDoc(incoming()) && incoming().updatedAt == request.time));
+    }
+
+    match /answer_options/{optionId} {
+      allow get: if isValidId(optionId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update, delete: if isValidId(optionId) && isAdmin() && (request.method == 'delete' || incoming().keys().size() <= 15);
+    }
+
+    match /scoring_config/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(configId) && isAdmin() && (request.method == 'delete' || (isValidAdminCatalogDoc(incoming()) && incoming().updatedAt == request.time));
+    }
+
+    match /careers/{careerId} {
+      allow get: if isValidId(careerId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(careerId) && isAdmin() && (request.method == 'delete' || (isValidAdminCatalogDoc(incoming()) && incoming().updatedAt == request.time));
+    }
+
+    match /career_skills/{skillId} {
+      allow get: if isValidId(skillId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(skillId) && isAdmin() && (request.method == 'delete' || incoming().keys().size() <= 15);
+    }
+
+    match /education_paths/{pathId} {
+      allow get: if isValidId(pathId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(pathId) && isAdmin() && (request.method == 'delete' || (isValidAdminCatalogDoc(incoming()) && incoming().updatedAt == request.time));
+    }
+
+    // --- Student Assessment Attempts ---
+    match /student_answers/{attemptId} {
+      allow get: if isValidId(attemptId) && canAccessStudent(existing().studentUid);
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.studentUid == request.auth.uid ||
+          resource.data.authorizedGuardianUid == request.auth.uid ||
+          (resource.data.authorizedCounselorUid == request.auth.uid && isCounselor())
+        )
+      );
+      allow create: if isValidId(attemptId) &&
+        isOwner(incoming().studentUid) &&
+        isValidStudentAnswer(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(attemptId) &&
+        isValidStudentAnswer(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().assessmentId == existing().assessmentId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(existing().studentUid) &&
+            existing().status != 'completed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentQuestionIndex', 'answers', 'authorizedGuardianUid', 'authorizedCounselorUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(attemptId) && (isOwner(existing().studentUid) || isAdmin());
+    }
+
+    // --- Assessment Results ---
+    match /assessment_results/{resultId} {
+      allow get: if isValidId(resultId) && canAccessStudent(existing().studentUid);
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.studentUid == request.auth.uid ||
+          resource.data.authorizedGuardianUid == request.auth.uid ||
+          (resource.data.authorizedCounselorUid == request.auth.uid && isCounselor())
+        )
+      );
+      allow create: if isValidId(resultId) &&
+        (isOwner(incoming().studentUid) || isAdmin()) &&
+        isValidAssessmentResult(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(resultId) &&
+        isValidAssessmentResult(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isOwner(existing().studentUid) || isAdmin());
+      allow delete: if isValidId(resultId) && (isOwner(existing().studentUid) || isAdmin());
+    }
+
+    // --- Recommendations ---
+    match /recommendations/{recId} {
+      allow get: if isValidId(recId) && canAccessStudent(existing().studentUid);
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.studentUid == request.auth.uid ||
+          resource.data.authorizedGuardianUid == request.auth.uid ||
+          (resource.data.authorizedCounselorUid == request.auth.uid && isCounselor())
+        )
+      );
+      allow create: if isValidId(recId) &&
+        (isOwner(incoming().studentUid) || isAdmin()) &&
+        isValidRecommendation(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(recId) && isAdmin() && isValidRecommendation(incoming());
+      allow delete: if isValidId(recId) && (isOwner(existing().studentUid) || isAdmin());
+    }
+
+    // --- Saved Careers ---
+    match /saved_careers/{savedId} {
+      allow get: if isValidId(savedId) && canAccessStudent(existing().studentUid);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.studentUid == request.auth.uid);
+      allow create: if isValidId(savedId) &&
+        isOwner(incoming().studentUid) &&
+        isValidSavedCareer(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(savedId) &&
+        isOwner(existing().studentUid) &&
+        isValidSavedCareer(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().careerId == existing().careerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['notes']);
+      allow delete: if isValidId(savedId) && (isOwner(existing().studentUid) || isAdmin());
+    }
+
+    // --- Career Roadmaps ---
+    match /roadmaps/{roadmapId} {
+      allow get: if isValidId(roadmapId) && canAccessStudent(existing().studentUid);
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.studentUid == request.auth.uid ||
+          resource.data.authorizedGuardianUid == request.auth.uid ||
+          (resource.data.authorizedCounselorUid == request.auth.uid && isCounselor())
+        )
+      );
+      allow create: if isValidId(roadmapId) &&
+        isOwner(incoming().studentUid) &&
+        isValidRoadmap(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(roadmapId) &&
+        isValidRoadmap(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isOwner(existing().studentUid) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'stages', 'alternateRoutes', 'authorizedGuardianUid', 'authorizedCounselorUid', 'updatedAt']))
+        );
+      allow delete: if isValidId(roadmapId) && (isOwner(existing().studentUid) || isAdmin());
+    }
+
+    // --- Reports ---
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && canAccessStudent(existing().studentUid);
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.studentUid == request.auth.uid ||
+          resource.data.authorizedGuardianUid == request.auth.uid ||
+          (resource.data.authorizedCounselorUid == request.auth.uid && isCounselor())
+        )
+      );
+      allow create: if isValidId(reportId) &&
+        (isOwner(incoming().studentUid) || isAdmin()) &&
+        isValidReport(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(reportId) && (isOwner(existing().studentUid) || isAdmin());
+    }
+
+    // --- Counselor Feedback ---
+    match /counselor_feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && (isAdmin() || canAccessStudent(existing().studentUid) || isOwner(existing().counselorUid));
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.studentUid == request.auth.uid ||
+          resource.data.counselorUid == request.auth.uid ||
+          resource.data.authorizedGuardianUid == request.auth.uid
+        )
+      );
+      allow create: if isValidId(feedbackId) &&
+        isCounselor() &&
+        isValidCounselorFeedback(incoming()) &&
+        incoming().counselorUid == request.auth.uid &&
+        canAccessStudent(incoming().studentUid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(feedbackId) &&
+        isValidCounselorFeedback(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().counselorUid == existing().counselorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isOwner(existing().counselorUid) && isCounselor() && incoming().diff(existing()).affectedKeys().hasOnly(['feedbackText', 'recommendedNextSteps', 'updatedAt']))
+        );
+      allow delete: if isValidId(feedbackId) && (isAdmin() || isOwner(existing().counselorUid));
+    }
+
+    // --- Audit Logs (Append-Only) ---
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || isOwner(existing().actorUid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.actorUid == request.auth.uid);
+      allow create: if isValidId(logId) &&
+        isSignedIn() &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // --- AI Usage Telemetry (Append-Only, Admin Read) ---
+    match /ai_usage/{usageId} {
+      allow get: if isValidId(usageId) && (isAdmin() || isOwner(existing().userUid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userUid == request.auth.uid);
+      allow create: if isValidId(usageId) &&
+        isSignedIn() &&
+        isValidAiUsage(incoming()) &&
+        incoming().userUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,430 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Non-PII account metadata and role assignment for Student, Parent/Guardian, Counselor, or Admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["student", "parent", "counselor", "admin"] },
+        "requestedRole": { "type": "string", "enum": ["student", "parent", "counselor"] },
+        "preferredLanguage": { "type": "string", "enum": ["en", "te"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "preferredLanguage", "active", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII (email, optional school/contact metadata) restricted to account owner and admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "guardianContactEmail": { "type": "string", "maxLength": 200 },
+        "schoolName": { "type": "string", "maxLength": 150 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "StudentProfile": {
+      "title": "StudentProfile",
+      "description": "Age-appropriate academic profile, interests, strengths, and authorized linkage for Class 9 and 10 students.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "classLevel": { "type": "string", "enum": ["9", "10"] },
+        "board": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "state": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "district": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "preferredLanguage": { "type": "string", "enum": ["en", "te"] },
+        "schoolName": { "type": "string", "maxLength": 150 },
+        "interests": { "type": "array", "description": "Max 10 interest labels" },
+        "favouriteSubjects": { "type": "array", "description": "Max 10 subject labels" },
+        "hobbies": { "type": "array", "description": "Max 10 hobby labels" },
+        "learningPreferences": { "type": "array", "description": "Max 8 learning preference labels" },
+        "strengths": { "type": "array", "description": "Max 10 self-identified strength labels" },
+        "aspirations": { "type": "string", "maxLength": 500 },
+        "guardianLinkCode": { "type": "string", "minLength": 6, "maxLength": 20, "pattern": "^[A-Z0-9_\\-]+$" },
+        "linkedGuardianUid": { "type": "string", "maxLength": 128 },
+        "linkedCounselorUid": { "type": "string", "maxLength": 128 },
+        "consentStatus": { "type": "string", "enum": ["pending", "verified", "withdrawn"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "classLevel", "board", "state", "district", "preferredLanguage", "consentStatus", "createdAt", "updatedAt"]
+    },
+    "GuardianConsent": {
+      "title": "GuardianConsent",
+      "description": "Verifiable parental/guardian consent record aligned with Indian DPDP Act workflows.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentDisplayName": { "type": "string", "maxLength": 100 },
+        "guardianUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guardianName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "relationship": { "type": "string", "enum": ["parent", "legal_guardian"] },
+        "verificationMethod": { "type": "string", "enum": ["link_code_and_google_auth", "counselor_assisted_verification"] },
+        "consentStatus": { "type": "string", "enum": ["pending", "granted", "withdrawn"] },
+        "dpdpNoticeVersion": { "type": "string", "maxLength": 30 },
+        "consentScope": { "type": "array", "description": "Max 6 scope identifiers" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "guardianUid", "guardianName", "relationship", "verificationMethod", "consentStatus", "dpdpNoticeVersion", "createdAt", "updatedAt"]
+    },
+    "Assessment": {
+      "title": "Assessment",
+      "description": "Class-specific career exploration assessment metadata.",
+      "type": "object",
+      "properties": {
+        "classLevel": { "type": "string", "enum": ["9", "10"] },
+        "titleEn": { "type": "string", "maxLength": 150 },
+        "titleTe": { "type": "string", "maxLength": 150 },
+        "descriptionEn": { "type": "string", "maxLength": 600 },
+        "descriptionTe": { "type": "string", "maxLength": 600 },
+        "expertReviewStatus": { "type": "string", "enum": ["sample_pending_review", "expert_reviewed"] },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classLevel", "titleEn", "titleTe", "expertReviewStatus", "isActive", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Assessment question item across 8 career exploration dimensions.",
+      "type": "object",
+      "properties": {
+        "assessmentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classLevel": { "type": "string", "enum": ["9", "10"] },
+        "dimension": { "type": "string", "enum": ["interest", "subject_preference", "logical", "numerical", "verbal", "creativity", "problem_solving", "work_style", "learning_preferences"] },
+        "questionType": { "type": "string", "enum": ["mcq", "scenario", "rating"] },
+        "promptEn": { "type": "string", "maxLength": 600 },
+        "promptTe": { "type": "string", "maxLength": 600 },
+        "expertReviewStatus": { "type": "string", "enum": ["sample_pending_review", "expert_reviewed"] },
+        "orderIndex": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assessmentId", "classLevel", "dimension", "questionType", "promptEn", "promptTe", "expertReviewStatus", "orderIndex", "isActive", "updatedAt"]
+    },
+    "AnswerOption": {
+      "title": "AnswerOption",
+      "description": "Normalized answer option linked to a question.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "labelEn": { "type": "string", "maxLength": 300 },
+        "labelTe": { "type": "string", "maxLength": 300 },
+        "scoreValue": { "type": "number" },
+        "dimensionTag": { "type": "string", "maxLength": 50 },
+        "orderIndex": { "type": "number" }
+      },
+      "required": ["questionId", "labelEn", "labelTe", "scoreValue", "orderIndex"]
+    },
+    "StudentAnswer": {
+      "title": "StudentAnswer",
+      "description": "Save-and-resume assessment attempt and responses for a student.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assessmentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classLevel": { "type": "string", "enum": ["9", "10"] },
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "currentQuestionIndex": { "type": "number" },
+        "answers": { "type": "object", "description": "Map of questionId to selected optionId/value" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "assessmentId", "classLevel", "status", "currentQuestionIndex", "answers", "createdAt", "updatedAt"]
+    },
+    "AssessmentResult": {
+      "title": "AssessmentResult",
+      "description": "Deterministic normalized 0-100 dimension scores and coverage indicators.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assessmentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classLevel": { "type": "string", "enum": ["9", "10"] },
+        "dimensionScores": { "type": "object" },
+        "overallCoverage": { "type": "number" },
+        "confidenceLevel": { "type": "string", "enum": ["low", "moderate", "high"] },
+        "limitationsNote": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "assessmentId", "classLevel", "dimensionScores", "overallCoverage", "confidenceLevel", "limitationsNote", "createdAt", "updatedAt"]
+    },
+    "ScoringConfig": {
+      "title": "ScoringConfig",
+      "description": "Admin-configurable deterministic weights for recommendation matching.",
+      "type": "object",
+      "properties": {
+        "interestWeight": { "type": "number" },
+        "aptitudeWeight": { "type": "number" },
+        "subjectPreferenceWeight": { "type": "number" },
+        "skillsPreferencesWeight": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["interestWeight", "aptitudeWeight", "subjectPreferenceWeight", "skillsPreferencesWeight", "updatedAt"]
+    },
+    "Career": {
+      "title": "Career",
+      "description": "Structured career exploration record with verified source tracking.",
+      "type": "object",
+      "properties": {
+        "titleEn": { "type": "string", "maxLength": 140 },
+        "titleTe": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 80 },
+        "summaryEn": { "type": "string", "maxLength": 800 },
+        "summaryTe": { "type": "string", "maxLength": 800 },
+        "verificationStatus": { "type": "string", "enum": ["verified_general_guidance", "requires_institution_verification"] },
+        "sourceUrl": { "type": "string", "maxLength": 300 },
+        "lastVerifiedDate": { "type": "string", "maxLength": 30 },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleEn", "titleTe", "category", "summaryEn", "summaryTe", "verificationStatus", "lastVerifiedDate", "isActive", "updatedAt"]
+    },
+    "CareerSkill": {
+      "title": "CareerSkill",
+      "description": "Normalized skill requirement associated with a career record.",
+      "type": "object",
+      "properties": {
+        "careerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "skillNameEn": { "type": "string", "maxLength": 120 },
+        "skillNameTe": { "type": "string", "maxLength": 120 },
+        "skillType": { "type": "string", "enum": ["core", "foundational", "emerging"] }
+      },
+      "required": ["careerId", "skillNameEn", "skillNameTe", "skillType"]
+    },
+    "EducationPath": {
+      "title": "EducationPath",
+      "description": "Class 10 stream or vocational pathway comparison record.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 40 },
+        "nameEn": { "type": "string", "maxLength": 140 },
+        "nameTe": { "type": "string", "maxLength": 140 },
+        "leadsToEn": { "type": "string", "maxLength": 600 },
+        "leadsToTe": { "type": "string", "maxLength": 600 },
+        "prerequisitesEn": { "type": "string", "maxLength": 400 },
+        "prerequisitesTe": { "type": "string", "maxLength": 400 },
+        "limitationsEn": { "type": "string", "maxLength": 500 },
+        "limitationsTe": { "type": "string", "maxLength": 500 },
+        "lastVerifiedDate": { "type": "string", "maxLength": 30 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "nameEn", "nameTe", "leadsToEn", "leadsToTe", "lastVerifiedDate", "updatedAt"]
+    },
+    "Recommendation": {
+      "title": "Recommendation",
+      "description": "Explainable career exploration match computed deterministically.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resultId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "matchScore": { "type": "number" },
+        "confidence": { "type": "string", "enum": ["low", "moderate", "high"] },
+        "coverage": { "type": "number" },
+        "contributingFactors": { "type": "array", "description": "Max 8 explanation factors" },
+        "limitations": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "resultId", "careerId", "matchScore", "confidence", "coverage", "contributingFactors", "limitations", "createdAt"]
+    },
+    "SavedCareer": {
+      "title": "SavedCareer",
+      "description": "Student-bookmarked career exploration entry.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "careerId", "createdAt"]
+    },
+    "Roadmap": {
+      "title": "Roadmap",
+      "description": "Editable multi-stage exploration roadmap with alternate routes.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "stages": { "type": "array", "description": "Max 8 roadmap stages" },
+        "alternateRoutes": { "type": "array", "description": "Max 5 alternate routes" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "careerId", "title", "stages", "createdAt", "updatedAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Exploratory career exploration report snapshot.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resultId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "exploratoryDisclaimer": { "type": "string", "maxLength": 500 },
+        "summaryData": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "resultId", "title", "exploratoryDisclaimer", "summaryData", "createdAt"]
+    },
+    "CounselorFeedback": {
+      "title": "CounselorFeedback",
+      "description": "Feedback and next-step notes added by an authorized counselor.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "counselorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "counselorName": { "type": "string", "maxLength": 100 },
+        "reportId": { "type": "string", "maxLength": 128 },
+        "feedbackText": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "recommendedNextSteps": { "type": "array", "description": "Max 6 next step items" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "counselorUid", "counselorName", "feedbackText", "createdAt", "updatedAt"]
+    },
+    "GuardianLink": {
+      "title": "GuardianLink",
+      "description": "Secret link-code lookup mapping a student-generated code to their studentUid for verifiable parent linking.",
+      "type": "object",
+      "properties": {
+        "linkCode": { "type": "string", "minLength": 6, "maxLength": 20, "pattern": "^[A-Z0-9_\\-]+$" },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentDisplayName": { "type": "string", "maxLength": 100 },
+        "classLevel": { "type": "string", "enum": ["9", "10"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["linkCode", "studentUid", "studentDisplayName", "classLevel", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only security, consent, and administrative action audit log.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorRole": { "type": "string", "enum": ["student", "parent", "counselor", "admin"] },
+        "action": { "type": "string", "maxLength": 100 },
+        "targetCollection": { "type": "string", "maxLength": 80 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorRole", "action", "targetCollection", "targetId", "createdAt"]
+    },
+    "AIUsageRecord": {
+      "title": "AIUsageRecord",
+      "description": "Non-PII telemetry record for AI guidance requests.",
+      "type": "object",
+      "properties": {
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serviceType": { "type": "string", "enum": ["mentor", "explain", "report", "education_guidance"] },
+        "language": { "type": "string", "enum": ["en", "te"] },
+        "model": { "type": "string", "maxLength": 80 },
+        "promptChars": { "type": "number" },
+        "responseChars": { "type": "number" },
+        "latencyMs": { "type": "number" },
+        "cached": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["success", "error", "rate_limited"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userUid", "serviceType", "language", "model", "promptChars", "responseChars", "latencyMs", "cached", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User accounts and non-PII role configuration."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated user PII accessible only to the user and admin."
+    },
+    "/student_profiles/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentProfile" },
+      "description": "Student onboarding profile, preferences, and guardian/counselor linkage."
+    },
+    "/guardian_consents/{consentId}": {
+      "schema": { "$ref": "#/entities/GuardianConsent" },
+      "description": "Verifiable parental/guardian consent records."
+    },
+    "/guardian_links/{linkCode}": {
+      "schema": { "$ref": "#/entities/GuardianLink" },
+      "description": "Lookup table for verifiable parent-student link codes (get only, no list)."
+    },
+    "/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/Assessment" },
+      "description": "Class 9 and 10 career exploration assessment definitions."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Assessment question bank."
+    },
+    "/answer_options/{optionId}": {
+      "schema": { "$ref": "#/entities/AnswerOption" },
+      "description": "Answer options associated with assessment questions."
+    },
+    "/student_answers/{attemptId}": {
+      "schema": { "$ref": "#/entities/StudentAnswer" },
+      "description": "Student save-and-resume assessment attempts."
+    },
+    "/assessment_results/{resultId}": {
+      "schema": { "$ref": "#/entities/AssessmentResult" },
+      "description": "Normalized deterministic assessment scores."
+    },
+    "/scoring_config/{configId}": {
+      "schema": { "$ref": "#/entities/ScoringConfig" },
+      "description": "Admin-editable deterministic scoring weights."
+    },
+    "/careers/{careerId}": {
+      "schema": { "$ref": "#/entities/Career" },
+      "description": "Structured career exploration library."
+    },
+    "/career_skills/{skillId}": {
+      "schema": { "$ref": "#/entities/CareerSkill" },
+      "description": "Skills linked to careers."
+    },
+    "/education_paths/{pathId}": {
+      "schema": { "$ref": "#/entities/EducationPath" },
+      "description": "Class 10 stream and vocational education paths."
+    },
+    "/recommendations/{recId}": {
+      "schema": { "$ref": "#/entities/Recommendation" },
+      "description": "Explainable career recommendations for students."
+    },
+    "/saved_careers/{savedId}": {
+      "schema": { "$ref": "#/entities/SavedCareer" },
+      "description": "Bookmarked career options for a student."
+    },
+    "/roadmaps/{roadmapId}": {
+      "schema": { "$ref": "#/entities/Roadmap" },
+      "description": "Editable student career exploration roadmaps."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Exploratory career reports."
+    },
+    "/counselor_feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/CounselorFeedback" },
+      "description": "Counselor feedback on authorized student profiles/reports."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only audit logs."
+    },
+    "/ai_usage/{usageId}": {
+      "schema": { "$ref": "#/entities/AIUsageRecord" },
+      "description": "Non-PII AI usage telemetry records."
+    }
+  }
+}

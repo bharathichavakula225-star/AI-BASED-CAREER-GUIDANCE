@@ -1,0 +1,6 @@
+{
+  "name": "AI Career Navigator",
+  "description": "Bilingual (English & Telugu) career exploration platform for Indian Class 9 and 10 students with deterministic scoring, Class 10 stream comparison, Gemini AI mentor, and DPDP child privacy workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
