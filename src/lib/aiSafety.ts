@@ -112,12 +112,18 @@ export function sanitizeGuidanceText(text: string, lang: Language): { cleaned: s
   return { cleaned, flagged };
 }
 
-function sanitizeList(raw: unknown, lang: Language, maxItems = 5): string[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((item) => sanitizeGuidanceText(String(item || ''), lang).cleaned)
+function sanitizeList(raw: unknown, lang: Language, maxItems = 5): { items: string[]; flagged: boolean } {
+  if (!Array.isArray(raw)) return { items: [], flagged: false };
+  let flagged = false;
+  const items = raw
+    .map((item) => {
+      const res = sanitizeGuidanceText(String(item || ''), lang);
+      if (res.flagged) flagged = true;
+      return res.cleaned;
+    })
     .filter((s) => s.length > 0)
     .slice(0, maxItems);
+  return { items, flagged };
 }
 
 export function defaultLimitationsDisclaimer(lang: Language): string {
@@ -143,33 +149,40 @@ export function validateAndSanitizeAIResponse(
   const limitationsRes = sanitizeGuidanceText(String(obj.limitations || ''), lang);
   const clarifyingRes = sanitizeGuidanceText(String(obj.clarifying_question || ''), lang);
 
-  const career_options = sanitizeList(obj.career_options, lang, 5);
-  const matching_reasons = sanitizeList(obj.matching_reasons, lang, 5);
-  const strengths = sanitizeList(obj.strengths, lang, 4);
-  const skills_to_develop = sanitizeList(obj.skills_to_develop, lang, 5);
-  const education_pathways = sanitizeList(obj.education_pathways, lang, 5);
-  const alternative_options = sanitizeList(obj.alternative_options, lang, 4);
-  const next_steps = sanitizeList(obj.next_steps, lang, 4);
+  const careerOptionsRes = sanitizeList(obj.career_options, lang, 5);
+  const matchingReasonsRes = sanitizeList(obj.matching_reasons, lang, 5);
+  const strengthsRes = sanitizeList(obj.strengths, lang, 4);
+  const skillsRes = sanitizeList(obj.skills_to_develop, lang, 5);
+  const pathwaysRes = sanitizeList(obj.education_pathways, lang, 5);
+  const alternativesRes = sanitizeList(obj.alternative_options, lang, 4);
+  const nextStepsRes = sanitizeList(obj.next_steps, lang, 4);
 
   const anyFlagged =
     summaryRes.flagged ||
     limitationsRes.flagged ||
-    clarifyingRes.flagged;
+    clarifyingRes.flagged ||
+    careerOptionsRes.flagged ||
+    matchingReasonsRes.flagged ||
+    strengthsRes.flagged ||
+    skillsRes.flagged ||
+    pathwaysRes.flagged ||
+    alternativesRes.flagged ||
+    nextStepsRes.flagged;
 
   return {
     ok: true,
     safetyFlagged: anyFlagged,
     data: {
       summary: summaryRes.cleaned.slice(0, 2200),
-      career_options,
-      matching_reasons,
-      strengths,
-      skills_to_develop,
-      education_pathways,
-      alternative_options,
+      career_options: careerOptionsRes.items,
+      matching_reasons: matchingReasonsRes.items,
+      strengths: strengthsRes.items,
+      skills_to_develop: skillsRes.items,
+      education_pathways: pathwaysRes.items,
+      alternative_options: alternativesRes.items,
       next_steps:
-        next_steps.length > 0
-          ? next_steps
+        nextStepsRes.items.length > 0
+          ? nextStepsRes.items
           : [
               lang === 'te'
                 ? 'మీ తల్లిదండ్రులు, ఉపాధ్యాయులు మరియు పాఠశాల కౌన్సిలర్‌తో ఈ ఎంపికలను చర్చించండి.'

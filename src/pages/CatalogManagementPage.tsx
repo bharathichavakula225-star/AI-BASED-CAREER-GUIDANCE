@@ -23,6 +23,7 @@ import {
   upsertEducationPath,
   upsertQuestionRecord,
 } from '@/src/services/dataService';
+import { formatUserFacingFirebaseError } from '@/src/lib/firestoreError';
 import { ASSESSMENT_METAS } from '@/src/data/assessmentsData';
 import { ConfirmDialog } from '@/src/components/ConfirmDialog';
 import { useToast } from '@/src/components/ToastContext';
@@ -197,7 +198,7 @@ export function CatalogManagementPage({
       showToast('Career record saved to Firestore.', 'success');
       await onRefreshCatalog();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     }
@@ -238,7 +239,7 @@ export function CatalogManagementPage({
       showToast('Question saved to Firestore question bank.', 'success');
       await onRefreshCatalog();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     }
@@ -253,7 +254,7 @@ export function CatalogManagementPage({
       showToast('Firestore career override deleted.', 'success');
       await onRefreshCatalog();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     } finally {
@@ -274,7 +275,7 @@ export function CatalogManagementPage({
       showToast(`Updated verification timestamp for ${p.code}.`, 'success');
       await onRefreshCatalog();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     }

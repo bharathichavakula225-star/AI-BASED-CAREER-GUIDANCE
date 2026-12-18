@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Circle, Plus, Route, Save, Trash2 } from 'lucide-react';
 import type {
   CareerRecord,
@@ -9,6 +9,7 @@ import type {
   StudentProfileData,
 } from '@/src/types/career';
 import { buildDefaultRoadmapStages } from '@/src/lib/scoringEngine';
+import { formatUserFacingFirebaseError } from '@/src/lib/firestoreError';
 import { useToast } from '@/src/components/ToastContext';
 import { t } from '@/src/i18n/translations';
 
@@ -52,6 +53,27 @@ export function CareerRoadmapPage({
   const [newActionByStage, setNewActionByStage] = useState<Record<string, string>>({});
   const [newAltRoute, setNewAltRoute] = useState('');
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setTitle(
+      existingRoadmap?.title ||
+        (lang === 'te' ? `${career.titleTe} — అన్వేషణ రోడ్‌మ్యాప్` : `${career.titleEn} — Exploration Roadmap`)
+    );
+    setStages(
+      existingRoadmap?.stages && existingRoadmap.stages.length > 0
+        ? existingRoadmap.stages
+        : buildDefaultRoadmapStages(career, classLevel, lang)
+    );
+    setAlternateRoutes(
+      existingRoadmap?.alternateRoutes && existingRoadmap.alternateRoutes.length > 0
+        ? existingRoadmap.alternateRoutes
+        : lang === 'te'
+          ? career.vocationalAlternativesTe
+          : career.vocationalAlternativesEn
+    );
+    setNewActionByStage({});
+    setNewAltRoute('');
+  }, [career.id, existingRoadmap?.id, classLevel, lang]);
 
   const completedStages = stages.filter((s) => s.completed).length;
 
@@ -105,8 +127,8 @@ export function CareerRoadmapPage({
         lang === 'te' ? 'రోడ్‌మ్యాప్ సేవ్ చేయబడింది!' : 'Roadmap saved to your profile.',
         'success'
       );
-    } catch {
-      showToast(t(lang, 'errorGeneric'), 'error');
+    } catch (err) {
+      showToast(formatUserFacingFirebaseError(err, lang), 'error');
     } finally {
       setSaving(false);
     }

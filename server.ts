@@ -27,17 +27,24 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Load Firebase projectId for server-side ID token verification
+// Load Firebase projectId and databaseId for server-side ID token verification
 let firebaseProjectId = process.env.FIREBASE_PROJECT_ID || '';
+let firebaseDatabaseId = process.env.FIREBASE_DATABASE_ID || '(default)';
 try {
   const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
   if (fs.existsSync(configPath)) {
     const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     firebaseProjectId = parsed.projectId || firebaseProjectId;
+    firebaseDatabaseId = parsed.firestoreDatabaseId || firebaseDatabaseId;
   }
 } catch {
   // Ignore if config file is absent
 }
+
+const BOOTSTRAP_ADMIN_EMAILS = new Set([
+  'bharathichavakula6@gmail.com',
+  'bharathichavakula225@gmail.com',
+]);
 
 const FIREBASE_JWKS = createRemoteJWKSet(
   new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
@@ -45,7 +52,10 @@ const FIREBASE_JWKS = createRemoteJWKSet(
 
 interface AuthenticatedRequest extends Request {
   authUid?: string;
+  authEmail?: string;
   authEmailVerified?: boolean;
+  authAdminClaim?: boolean;
+  authToken?: string;
   requestId?: string;
 }
 
@@ -86,11 +96,51 @@ async function verifyFirebaseAuth(
       return;
     }
     req.authUid = payload.sub;
+    req.authEmail = typeof payload.email === 'string' ? payload.email : '';
     req.authEmailVerified = Boolean(payload.email_verified);
+    req.authAdminClaim = payload.admin === true || payload.role === 'admin';
+    req.authToken = token;
     next();
   } catch {
     res.status(401).json({ error: 'Session expired or invalid token. Please sign in again.' });
   }
+}
+
+async function verifyAdminAccess(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  if (!req.authUid || !req.authEmailVerified) {
+    res.status(403).json({ error: 'Verified administrator credentials are required.' });
+    return;
+  }
+  if (req.authAdminClaim || (req.authEmail && BOOTSTRAP_ADMIN_EMAILS.has(req.authEmail.toLowerCase()))) {
+    next();
+    return;
+  }
+  if (!req.authToken || !firebaseProjectId) {
+    res.status(403).json({ error: 'Administrator privileges required.' });
+    return;
+  }
+  try {
+    const userDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodeURIComponent(firebaseDatabaseId)}/documents/users/${encodeURIComponent(req.authUid)}`;
+    const docRes = await fetch(userDocUrl, {
+      headers: { Authorization: `Bearer ${req.authToken}` },
+    });
+    if (docRes.ok) {
+      const json = (await docRes.json()) as {
+        fields?: { role?: { stringValue?: string }; active?: { booleanValue?: boolean } };
+      };
+      if (json.fields?.role?.stringValue === 'admin' && json.fields?.active?.booleanValue === true) {
+        next();
+        return;
+      }
+    }
+  } catch {
+    // Fall through to 403
+  }
+  res.status(403).json({ error: 'Administrator privileges required.' });
 }
 
 function enforceRateLimit(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -148,11 +198,13 @@ async function startServer() {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       status: 'ok',
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      geminiConfigured: Boolean((process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim()),
+      firebaseProjectIdConfigured: Boolean(firebaseProjectId),
+      firebaseDatabaseConfigured: Boolean(firebaseDatabaseId),
     });
   });
 
-  app.get('/api/ai/metrics', verifyFirebaseAuth, (_req: AuthenticatedRequest, res: Response) => {
+  app.get('/api/ai/metrics', verifyFirebaseAuth, verifyAdminAccess, (_req: AuthenticatedRequest, res: Response) => {
     res.json(getAIMetricsSnapshot());
   });
 

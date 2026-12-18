@@ -37,11 +37,14 @@ import {
   adminUpdateUserRole,
   updateScoringWeights,
 } from '@/src/services/dataService';
+import { formatUserFacingFirebaseError } from '@/src/lib/firestoreError';
 import { fetchServerAIMetrics, type ServerAIMetrics } from '@/src/services/aiService';
 import type { AppRoute } from '@/src/components/Navbar';
 import { ConfirmDialog } from '@/src/components/ConfirmDialog';
+import { FirebaseStatusCard } from '@/src/components/FirebaseStatusCard';
 import { TableSkeleton } from '@/src/components/Skeleton';
 import { useToast } from '@/src/components/ToastContext';
+import type { FirebaseHealthReport } from '@/src/lib/firebaseHealth';
 import { t } from '@/src/i18n/translations';
 
 interface AdminDashboardPageProps {
@@ -54,6 +57,9 @@ interface AdminDashboardPageProps {
   onWeightsUpdated: (weights: ScoringWeights) => void;
   onNavigate: (route: AppRoute, subTab?: string) => void;
   onRequireAuth: () => void;
+  firebaseHealth?: FirebaseHealthReport;
+  checkingHealth?: boolean;
+  onRefreshHealth?: () => void;
 }
 
 type AdminTab =
@@ -80,6 +86,9 @@ export function AdminDashboardPage({
   onWeightsUpdated,
   onNavigate,
   onRequireAuth,
+  firebaseHealth,
+  checkingHealth = false,
+  onRefreshHealth,
 }: AdminDashboardPageProps) {
   const { showToast } = useToast();
   const [tab, setTab] = useState<AdminTab>((activeSubTab as AdminTab) || 'overview');
@@ -148,7 +157,7 @@ export function AdminDashboardPage({
       setAiUsageRecords(aiList);
       setServerMetrics(srvMetrics);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t(lang, 'errorGeneric'));
+      setErrorMsg(formatUserFacingFirebaseError(err, lang));
     } finally {
       setLoading(false);
     }
@@ -273,7 +282,7 @@ export function AdminDashboardPage({
       setPendingRoleChange(null);
       await loadAdminData();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     } finally {
@@ -289,7 +298,7 @@ export function AdminDashboardPage({
       showToast('Counselor assignment updated.', 'success');
       await loadAdminData();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     }
@@ -313,7 +322,7 @@ export function AdminDashboardPage({
       onWeightsUpdated(weightsDraft);
       showToast('Deterministic scoring weights saved to Firestore.', 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     }
@@ -413,6 +422,13 @@ export function AdminDashboardPage({
       {/* Overview & Analytics Charts */}
       {(tab === 'overview' || tab === 'analytics') && !loading && (
         <div className="space-y-6">
+          {tab === 'overview' && firebaseHealth && (
+            <FirebaseStatusCard
+              report={firebaseHealth}
+              checking={checkingHealth}
+              onRefresh={onRefreshHealth}
+            />
+          )}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="saas-card p-5 space-y-1">
               <div className="flex items-center justify-between text-xs text-[#64748B]">
@@ -967,7 +983,15 @@ export function AdminDashboardPage({
 
       {/* AI Configuration */}
       {tab === 'ai-config' && (
-        <div className="saas-card p-6 space-y-5 max-w-3xl">
+        <div className="space-y-6 max-w-4xl">
+          {firebaseHealth && (
+            <FirebaseStatusCard
+              report={firebaseHealth}
+              checking={checkingHealth}
+              onRefresh={onRefreshHealth}
+            />
+          )}
+          <div className="saas-card p-6 space-y-5 max-w-3xl">
           <div className="flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-[#172554]" />
             <h2 className="section-title">AI Career Mentor Guardrails & Server Status</h2>
@@ -1005,6 +1029,7 @@ export function AdminDashboardPage({
             <p>
               <strong>Secret Management:</strong> API keys are strictly managed via runtime Secrets on the server and are never stored in Firestore or exposed in client code.
             </p>
+          </div>
           </div>
         </div>
       )}

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, UserCheck } from 'lucide-react';
 import type { ClassLevel, Language, StudentProfileData, UserAccountData } from '@/src/types/career';
 import { createOrUpdateUserAccount, saveStudentProfile } from '@/src/services/dataService';
+import { formatUserFacingFirebaseError } from '@/src/lib/firestoreError';
 import { useToast } from '@/src/components/ToastContext';
 import { t } from '@/src/i18n/translations';
 
@@ -181,7 +182,7 @@ export function OnboardingPage({
       showToast(msg, 'success');
       onComplete(account, savedProfile);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     } finally {

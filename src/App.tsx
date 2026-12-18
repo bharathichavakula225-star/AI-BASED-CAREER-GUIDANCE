@@ -1,6 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { auth } from '@/src/firebase';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getRedirectResult, onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { AlertCircle, RotateCcw } from 'lucide-react';
+import {
+  auth,
+  ensureAuthPersistence,
+  getFirebaseConfigValidation,
+  getFirebaseInitErrors,
+} from '@/src/firebase';
+import {
+  clearGoogleRedirectPending,
+  getCurrentHostname,
+  hasGoogleRedirectPending,
+} from '@/src/lib/authHelpers';
+import {
+  extractFirebaseErrorCode,
+  formatUserFacingFirebaseError,
+} from '@/src/lib/firestoreError';
+import {
+  buildHealthReportFromSignals,
+  runFirebaseHealthCheck,
+  type FirebaseHealthReport,
+} from '@/src/lib/firebaseHealth';
 import { ErrorBoundary } from '@/src/components/ErrorBoundary';
 import { ToastProvider, useToast } from '@/src/components/ToastContext';
 import { Navbar, type AppRoute } from '@/src/components/Navbar';
@@ -39,6 +59,7 @@ import {
   saveAssessmentProgress,
   saveAssessmentResultAndRecommendations,
   saveStudentRoadmap,
+  syncStudentAccessLinks,
   toggleSavedCareer,
   updateUserLanguage,
 } from '@/src/services/dataService';
@@ -89,6 +110,9 @@ function AppShell() {
 
   // Auth & User State
   const [authReady, setAuthReady] = useState(false);
+  const [redirectCheckDone, setRedirectCheckDone] = useState(false);
+  const [authRedirectError, setAuthRedirectError] = useState('');
+  const [authRedirectErrorCode, setAuthRedirectErrorCode] = useState('');
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userAccount, setUserAccount] = useState<UserAccountData | null>(null);
   const [studentProfile, setStudentProfile] = useState<StudentProfileData | null>(null);
@@ -97,6 +121,23 @@ function AppShell() {
   const [savedCareers, setSavedCareers] = useState<SavedCareerData[]>([]);
   const [roadmaps, setRoadmaps] = useState<RoadmapRecord[]>([]);
   const [counselorFeedback, setCounselorFeedback] = useState<CounselorFeedbackData[]>([]);
+  const [workspaceError, setWorkspaceError] = useState<string>('');
+  const [checkingFirebaseHealth, setCheckingFirebaseHealth] = useState(false);
+  const [firebaseHealth, setFirebaseHealth] = useState<FirebaseHealthReport>(() => {
+    const validation = getFirebaseConfigValidation();
+    const { authInitError } = getFirebaseInitErrors();
+    return buildHealthReportFromSignals({
+      initializing: true,
+      configLoaded: validation.valid,
+      missingKeys: validation.missingKeys,
+      projectId: validation.projectId,
+      databaseId: validation.firestoreDatabaseId,
+      authDomain: validation.authDomain,
+      authInitialized: Boolean(auth) && !authInitError,
+      firestoreReachable: false,
+      userAuthenticated: false,
+    });
+  });
 
   // Reference Catalogs
   const [careers, setCareers] = useState<CareerRecord[]>(CAREERS_LIBRARY);
@@ -110,6 +151,15 @@ function AppShell() {
   const [mentorInitialPrompt, setMentorInitialPrompt] = useState<string>('');
   const [derivedTags, setDerivedTags] = useState<string[]>([]);
   const [recentlyExploredIds, setRecentlyExploredIds] = useState<string[]>([]);
+
+  const routeRef = useRef<AppRoute>(route);
+  routeRef.current = route;
+  const langRef = useRef<Language>(lang);
+  langRef.current = lang;
+  const pendingPostAuthRedirectRef = useRef(false);
+  const redirectInitStartedRef = useRef(false);
+  const postAuthNavigatedUidRef = useRef<string | null>(null);
+  const hydratedUidRef = useRef<string | null>(null);
 
   const pushRouteUrl = useCallback((nextRoute: AppRoute, nextSubTab?: string, replace = false) => {
     if (nextRoute === 'not-found') return;
@@ -152,87 +202,246 @@ function AppShell() {
     return () => window.removeEventListener('popstate', handlePop);
   }, []);
 
-  const loadCatalogs = async () => {
-    const [cList, eList, q9, q10, w] = await Promise.all([
-      loadCareersCatalog(),
-      loadEducationPaths(),
-      loadQuestionsForClass('9'),
-      loadQuestionsForClass('10'),
-      getScoringWeights(),
-    ]);
-    setCareers(cList);
-    setEducationPaths(eList);
-    setQuestionsClass9(q9);
-    setQuestionsClass10(q10);
-    setScoringWeights(w);
-  };
+  const loadCatalogs = useCallback(async () => {
+    try {
+      const [cList, eList, q9, q10, w] = await Promise.all([
+        loadCareersCatalog(),
+        loadEducationPaths(),
+        loadQuestionsForClass('9'),
+        loadQuestionsForClass('10'),
+        getScoringWeights(),
+      ]);
+      setCareers(cList);
+      setEducationPaths(eList);
+      setQuestionsClass9(q9);
+      setQuestionsClass10(q10);
+      setScoringWeights(w);
+    } catch {
+      // Fall back safely to bundled catalogs
+    }
+  }, []);
 
   useEffect(() => {
     void loadCatalogs();
-  }, []);
+  }, [loadCatalogs]);
 
-  const hydrateUserWorkspace = async (uid: string) => {
-    try {
-      const raw = localStorage.getItem(`aicn_recent_careers_${uid}`);
-      setRecentlyExploredIds(raw ? (JSON.parse(raw) as string[]) : []);
-    } catch {
-      setRecentlyExploredIds([]);
-    }
-
-    const account = await getUserAccount(uid);
-    setUserAccount(account);
-    if (!account) {
-      setStudentProfile(null);
-      syncRouteState('onboarding', 'overview', true);
-      return;
-    }
-
-    setLang(account.preferredLanguage || 'en');
-
-    let loadedProfile: StudentProfileData | null = null;
-    if (account.role === 'student') {
-      loadedProfile = await getStudentProfile(uid);
-      setStudentProfile(loadedProfile);
-      if (!loadedProfile) {
+  const resolvePostAuthRoute = useCallback(
+    (account: UserAccountData | null, loadedProfile: StudentProfileData | null) => {
+      if (account?.uid) {
+        postAuthNavigatedUidRef.current = account.uid;
+      }
+      if (!account) {
         syncRouteState('onboarding', 'overview', true);
         return;
       }
+      if (account.role === 'student' && !loadedProfile) {
+        syncRouteState('onboarding', 'overview', true);
+        return;
+      }
+      try {
+        const saved = localStorage.getItem(LAST_ROUTE_STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved) as { route: AppRoute; subTab?: string };
+          if (parsed.route && parsed.route !== 'landing' && parsed.route !== 'auth') {
+            const accCheck = checkRouteAccess({
+              route: parsed.route,
+              isAuthenticated: true,
+              userRole: account.role,
+              hasStudentProfile: Boolean(loadedProfile),
+            });
+            if (accCheck.allowed) {
+              syncRouteState(parsed.route, parsed.subTab || 'overview', true);
+              return;
+            }
+          }
+        }
+      } catch {
+        // Fall back to default role route
+      }
+      syncRouteState(getDefaultRouteForRole(account.role), 'overview', true);
+    },
+    [syncRouteState]
+  );
 
-      const assessmentId =
-        loadedProfile.classLevel === '9' ? 'class9_exploratory_v1' : 'class10_exploratory_v1';
-      const [att, res, saved, rms, fbs] = await Promise.all([
-        getStudentAssessmentAttempt(uid, assessmentId),
-        getLatestAssessmentResult(uid, loadedProfile.classLevel),
-        getSavedCareers(uid),
-        getStudentRoadmaps(uid),
-        getCounselorFeedbackForStudent(uid),
-      ]);
-      setAttempt(att);
-      setLatestResult(res);
-      setSavedCareers(saved);
-      setRoadmaps(rms);
-      setCounselorFeedback(fbs);
-    }
+  const hydrateUserWorkspace = useCallback(
+    async (uid: string) => {
+      setWorkspaceError('');
+      try {
+        try {
+          const raw = localStorage.getItem(`aicn_recent_careers_${uid}`);
+          setRecentlyExploredIds(raw ? (JSON.parse(raw) as string[]) : []);
+        } catch {
+          setRecentlyExploredIds([]);
+        }
 
-    // Re-check current route access once user role/profile finishes hydrating
-    const access = checkRouteAccess({
-      route,
-      isAuthenticated: true,
-      userRole: account.role,
-      hasStudentProfile: Boolean(loadedProfile),
-    });
-    if (!access.allowed && access.redirectRoute) {
-      syncRouteState(access.redirectRoute, 'overview', true);
+        const account = await getUserAccount(uid);
+        setUserAccount(account);
+        if (!account) {
+          setStudentProfile(null);
+          pendingPostAuthRedirectRef.current = false;
+          syncRouteState('onboarding', 'overview', true);
+          return;
+        }
+
+        setLang(account.preferredLanguage || 'en');
+
+        let loadedProfile: StudentProfileData | null = null;
+        if (account.role === 'student') {
+          loadedProfile = await getStudentProfile(uid);
+          setStudentProfile(loadedProfile);
+          if (!loadedProfile) {
+            pendingPostAuthRedirectRef.current = false;
+            syncRouteState('onboarding', 'overview', true);
+            return;
+          }
+
+          const assessmentId =
+            loadedProfile.classLevel === '9' ? 'class9_exploratory_v1' : 'class10_exploratory_v1';
+          const [att, res, saved, rms, fbs] = await Promise.all([
+            getStudentAssessmentAttempt(uid, assessmentId),
+            getLatestAssessmentResult(uid, loadedProfile.classLevel, 'student'),
+            getSavedCareers(uid),
+            getStudentRoadmaps(uid, 'student'),
+            getCounselorFeedbackForStudent(uid, 'student'),
+          ]);
+          setAttempt(att);
+          setLatestResult(res);
+          setSavedCareers(saved);
+          setRoadmaps(rms);
+          setCounselorFeedback(fbs);
+
+          if (loadedProfile.linkedGuardianUid || loadedProfile.linkedCounselorUid) {
+            void syncStudentAccessLinks({
+              studentUid: uid,
+              authorizedGuardianUid: loadedProfile.linkedGuardianUid,
+              authorizedCounselorUid: loadedProfile.linkedCounselorUid,
+            }).catch(() => {});
+          }
+        } else {
+          setStudentProfile(null);
+          setAttempt(null);
+          setLatestResult(null);
+          setSavedCareers([]);
+          setRoadmaps([]);
+          setCounselorFeedback([]);
+        }
+
+        void loadCatalogs();
+
+        if (pendingPostAuthRedirectRef.current || routeRef.current === 'auth') {
+          pendingPostAuthRedirectRef.current = false;
+          resolvePostAuthRoute(account, loadedProfile);
+          return;
+        }
+
+        // Re-check current route access once user role/profile finishes hydrating
+        const access = checkRouteAccess({
+          route: routeRef.current,
+          isAuthenticated: true,
+          userRole: account.role,
+          hasStudentProfile: Boolean(loadedProfile),
+        });
+        if (!access.allowed && access.redirectRoute) {
+          syncRouteState(access.redirectRoute, 'overview', true);
+        }
+      } catch (err) {
+        pendingPostAuthRedirectRef.current = false;
+        const msg = formatUserFacingFirebaseError(err, langRef.current);
+        setWorkspaceError(msg);
+        showToast(msg, 'error');
+      }
+    },
+    [resolvePostAuthRoute, syncRouteState, loadCatalogs, showToast]
+  );
+
+  const refreshFirebaseHealth = useCallback(async (forceRefresh = false) => {
+    setCheckingFirebaseHealth(true);
+    try {
+      const report = await runFirebaseHealthCheck({
+        user: firebaseUser,
+        userAccountActive: Boolean(userAccount?.active),
+        workspaceError: workspaceError || null,
+        forceRefresh,
+      });
+      setFirebaseHealth(report);
+    } finally {
+      setCheckingFirebaseHealth(false);
     }
-  };
+  }, [firebaseUser, userAccount?.active, workspaceError]);
 
   useEffect(() => {
+    if (!auth) {
+      setAuthReady(true);
+      setRedirectCheckDone(true);
+      return;
+    }
+
+    if (!redirectInitStartedRef.current) {
+      redirectInitStartedRef.current = true;
+      const wasRedirectPending = hasGoogleRedirectPending();
+      void (async () => {
+        try {
+          await ensureAuthPersistence();
+          const result = await getRedirectResult(auth);
+          clearGoogleRedirectPending();
+          if (result?.user) {
+            if (!result.user.emailVerified) {
+              await signOut(auth).catch(() => {});
+              setAuthRedirectErrorCode('email-not-verified');
+              setAuthRedirectError(
+                formatUserFacingFirebaseError(new Error('email-not-verified'), langRef.current)
+              );
+              syncRouteState('auth', 'overview', true);
+            } else {
+              setAuthRedirectError('');
+              setAuthRedirectErrorCode('');
+              if (postAuthNavigatedUidRef.current !== result.user.uid) {
+                pendingPostAuthRedirectRef.current = true;
+              }
+            }
+          } else if (wasRedirectPending && auth.currentUser?.emailVerified) {
+            if (postAuthNavigatedUidRef.current !== auth.currentUser.uid) {
+              pendingPostAuthRedirectRef.current = true;
+            }
+          }
+        } catch (err) {
+          clearGoogleRedirectPending();
+          const code = extractFirebaseErrorCode(err);
+          const msg = formatUserFacingFirebaseError(err, langRef.current, {
+            provider: 'google',
+            projectId: getFirebaseConfigValidation().projectId,
+            hostname: getCurrentHostname(),
+          });
+          setAuthRedirectErrorCode(code);
+          setAuthRedirectError(msg);
+          syncRouteState('auth', 'overview', true);
+        } finally {
+          setRedirectCheckDone(true);
+        }
+      })();
+    }
+
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
       if (user) {
-        void hydrateUserWorkspace(user.uid);
+        if (!user.emailVerified) {
+          setWorkspaceError(formatUserFacingFirebaseError(new Error('email-not-verified'), langRef.current));
+          return;
+        }
+        if (hasGoogleRedirectPending() && postAuthNavigatedUidRef.current !== user.uid) {
+          clearGoogleRedirectPending();
+          pendingPostAuthRedirectRef.current = true;
+        }
+        if (hydratedUidRef.current !== user.uid) {
+          hydratedUidRef.current = user.uid;
+          void hydrateUserWorkspace(user.uid);
+        }
       } else {
+        hydratedUidRef.current = null;
+        postAuthNavigatedUidRef.current = null;
+        pendingPostAuthRedirectRef.current = false;
+        setWorkspaceError('');
         setUserAccount(null);
         setStudentProfile(null);
         setAttempt(null);
@@ -240,15 +449,29 @@ function AppShell() {
         setSavedCareers([]);
         setRoadmaps([]);
         setCounselorFeedback([]);
+        setDerivedTags([]);
         setRecentlyExploredIds([]);
       }
     });
     return unsub;
-  }, []);
+  }, [hydrateUserWorkspace, syncRouteState]);
+
+  useEffect(() => {
+    if (!authReady || !redirectCheckDone) return;
+    if (pendingPostAuthRedirectRef.current && firebaseUser && userAccount) {
+      pendingPostAuthRedirectRef.current = false;
+      resolvePostAuthRoute(userAccount, studentProfile);
+    }
+  }, [authReady, redirectCheckDone, firebaseUser, userAccount, studentProfile, resolvePostAuthRoute]);
+
+  useEffect(() => {
+    if (!authReady || !redirectCheckDone) return;
+    void refreshFirebaseHealth();
+  }, [authReady, redirectCheckDone, refreshFirebaseHealth]);
 
   // Enforce route access guard on unauthenticated/unauthorized URL entry
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !redirectCheckDone) return;
     if (route === 'not-found' || route === 'landing' || route === 'auth') return;
     const access = checkRouteAccess({
       route,
@@ -260,19 +483,38 @@ function AppShell() {
       if (firebaseUser && !userAccount) return; // Wait for account hydration
       syncRouteState(access.redirectRoute, 'overview', true);
     }
-  }, [authReady, route, firebaseUser, userAccount, studentProfile, syncRouteState]);
+  }, [authReady, redirectCheckDone, route, firebaseUser, userAccount, studentProfile, syncRouteState]);
 
   const handleToggleLang = () => {
     const next: Language = lang === 'en' ? 'te' : 'en';
     setLang(next);
     if (firebaseUser && userAccount) {
-      void updateUserLanguage(firebaseUser.uid, next);
+      void updateUserLanguage(firebaseUser.uid, next).catch((err) => {
+        showToast(formatUserFacingFirebaseError(err, next), 'error');
+      });
     }
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
-    syncRouteState('landing', 'overview');
+    try {
+      clearGoogleRedirectPending();
+      hydratedUidRef.current = null;
+      postAuthNavigatedUidRef.current = null;
+      pendingPostAuthRedirectRef.current = false;
+      setAuthRedirectError('');
+      setAuthRedirectErrorCode('');
+      try {
+        localStorage.removeItem(LAST_ROUTE_STORAGE_KEY);
+      } catch {
+        // Ignore storage error
+      }
+      await signOut(auth);
+      setWorkspaceError('');
+      setMentorInitialPrompt('');
+      syncRouteState('landing', 'overview');
+    } catch (err) {
+      showToast(formatUserFacingFirebaseError(err, lang), 'error');
+    }
   };
 
   const activeClassLevel = studentProfile?.classLevel || '10';
@@ -365,10 +607,14 @@ function AppShell() {
       syncRouteState('auth', 'overview');
       return;
     }
-    const currentlySaved = savedCareers.some((s) => s.careerId === careerId);
-    await toggleSavedCareer(firebaseUser.uid, careerId, currentlySaved);
-    const updated = await getSavedCareers(firebaseUser.uid);
-    setSavedCareers(updated);
+    try {
+      const currentlySaved = savedCareers.some((s) => s.careerId === careerId);
+      await toggleSavedCareer(firebaseUser.uid, careerId, currentlySaved);
+      const updated = await getSavedCareers(firebaseUser.uid);
+      setSavedCareers(updated);
+    } catch (err) {
+      showToast(formatUserFacingFirebaseError(err, lang), 'error');
+    }
   };
 
   const handleOpenCareerDetails = (careerId: string) => {
@@ -408,9 +654,9 @@ function AppShell() {
     setRoadmaps(updated);
   };
 
-  const selectedCareer = careers.find((c) => c.id === selectedCareerId) || careers[0];
+  const selectedCareer = careers.find((c) => c.id === selectedCareerId) || careers[0] || CAREERS_LIBRARY[0];
   const existingRoadmapForSelected =
-    roadmaps.find((r) => r.careerId === selectedCareer.id) || null;
+    (selectedCareer && roadmaps.find((r) => r.careerId === selectedCareer.id)) || null;
 
   const navigateWithGuard = (target: AppRoute, subTab?: string) => {
     const access = checkRouteAccess({
@@ -485,7 +731,7 @@ function AppShell() {
     return items;
   }, [userAccount?.role, studentProfile, latestResult, counselorFeedback, lang]);
 
-  if (!authReady) {
+  if (!authReady || !redirectCheckDone) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F5F7FB] text-sm text-[#64748B]">
         {t(lang, 'loading')}
@@ -495,8 +741,41 @@ function AppShell() {
 
   const isPublicLayout = route === 'landing' || route === 'auth' || route === 'not-found';
 
+  const workspaceBanner = workspaceError ? (
+    <div className="max-w-5xl mx-auto px-4 pt-4">
+      <div className="app-alert app-alert-danger flex flex-wrap items-center justify-between gap-3 text-sm">
+        <div className="flex items-start gap-2.5">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{workspaceError}</span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {firebaseUser && (
+            <button
+              type="button"
+              onClick={() => void hydrateUserWorkspace(firebaseUser.uid)}
+              className="btn-outline px-3 py-1 text-xs inline-flex items-center gap-1.5 bg-white"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              {lang === 'te' ? 'మళ్లీ ప్రయత్నించండి' : 'Retry'}
+            </button>
+          )}
+          {firebaseUser && (
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="btn-outline px-3 py-1 text-xs bg-white"
+            >
+              {t(lang, 'signOut')}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   const pageContent = (
     <>
+      {workspaceBanner}
       {route === 'landing' && (
         <LandingPage
           lang={lang}
@@ -508,34 +787,20 @@ function AppShell() {
       {route === 'auth' && (
         <AuthPage
           lang={lang}
+          firebaseHealth={firebaseHealth}
+          checkingHealth={checkingFirebaseHealth}
+          onRefreshHealth={() => void refreshFirebaseHealth(true)}
+          initialError={authRedirectError}
+          initialErrorCode={authRedirectErrorCode}
+          onClearInitialError={() => {
+            setAuthRedirectError('');
+            setAuthRedirectErrorCode('');
+          }}
           onSuccessRedirect={() => {
-            try {
-              const saved = localStorage.getItem(LAST_ROUTE_STORAGE_KEY);
-              if (saved) {
-                const parsed = JSON.parse(saved) as { route: AppRoute; subTab?: string };
-                if (parsed.route && parsed.route !== 'landing' && parsed.route !== 'auth') {
-                  const accCheck = checkRouteAccess({
-                    route: parsed.route,
-                    isAuthenticated: true,
-                    userRole: userAccount?.role,
-                    hasStudentProfile: Boolean(studentProfile),
-                  });
-                  if (accCheck.allowed) {
-                    syncRouteState(parsed.route, parsed.subTab || 'overview');
-                    return;
-                  }
-                }
-              }
-            } catch {
-              // Fall back to default role route
-            }
-
-            if (userAccount?.role === 'admin' || userAccount?.role === 'parent' || userAccount?.role === 'counselor') {
-              syncRouteState(getDefaultRouteForRole(userAccount.role), 'overview');
-            } else if (studentProfile) {
-              syncRouteState('dashboard', 'overview');
+            if (userAccount) {
+              resolvePostAuthRoute(userAccount, studentProfile);
             } else {
-              syncRouteState('onboarding', 'overview');
+              pendingPostAuthRedirectRef.current = true;
             }
           }}
         />
@@ -597,10 +862,11 @@ function AppShell() {
 
       {route === 'assessment-questions' && (
         <AssessmentQuestionsPage
+          key={`${activeAssessmentId}:${attempt?.status === 'completed' ? 'retake' : 'active'}:${assessmentFocus}`}
           lang={lang}
           classLevel={activeClassLevel}
           questions={focusedQuestions}
-          initialAttempt={attempt}
+          initialAttempt={attempt?.status === 'completed' ? null : attempt}
           onSaveProgress={handleSaveAssessmentProgress}
           onSubmitComplete={handleSubmitAssessmentComplete}
           onExitToDashboard={() => syncRouteState('dashboard', 'overview')}
@@ -740,6 +1006,9 @@ function AppShell() {
           onWeightsUpdated={setScoringWeights}
           onNavigate={navigateWithGuard}
           onRequireAuth={() => syncRouteState('auth', 'overview')}
+          firebaseHealth={firebaseHealth}
+          checkingHealth={checkingFirebaseHealth}
+          onRefreshHealth={() => void refreshFirebaseHealth(true)}
         />
       )}
 
@@ -775,12 +1044,18 @@ function AppShell() {
           latestResult={latestResult}
           savedCareers={savedCareers}
           roadmaps={roadmaps}
+          firebaseHealth={firebaseHealth}
+          checkingHealth={checkingFirebaseHealth}
+          onRefreshHealth={() => void refreshFirebaseHealth(true)}
           onAfterDelete={() => {
             setStudentProfile(null);
             setAttempt(null);
             setLatestResult(null);
             setSavedCareers([]);
             setRoadmaps([]);
+            setCounselorFeedback([]);
+            setDerivedTags([]);
+            setRecentlyExploredIds([]);
           }}
         />
       )}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -31,6 +31,7 @@ import {
   getLatestAssessmentResult,
   getStudentRoadmaps,
 } from '@/src/services/dataService';
+import { formatUserFacingFirebaseError } from '@/src/lib/firestoreError';
 import { generateCareerRecommendations } from '@/src/lib/scoringEngine';
 import { DimensionCharts } from '@/src/components/DimensionCharts';
 import { CardSkeleton } from '@/src/components/Skeleton';
@@ -80,6 +81,7 @@ export function CounselorDashboardPage({
 
   // Local Demo Appointment Scheduler state
   const apptKey = `aicn_counselor_appts_${userAccount?.uid || 'anon'}`;
+  const loadedApptKeyRef = useRef<string>(apptKey);
   const [appointments, setAppointments] = useState<DemoAppointment[]>(() => {
     try {
       const raw = localStorage.getItem(apptKey);
@@ -101,6 +103,19 @@ export function CounselorDashboardPage({
   }, [activeSubTab]);
 
   useEffect(() => {
+    if (loadedApptKeyRef.current !== apptKey) {
+      loadedApptKeyRef.current = apptKey;
+      try {
+        const raw = localStorage.getItem(apptKey);
+        setAppointments(raw ? (JSON.parse(raw) as DemoAppointment[]) : []);
+      } catch {
+        setAppointments([]);
+      }
+    }
+  }, [apptKey]);
+
+  useEffect(() => {
+    if (loadedApptKeyRef.current !== apptKey) return;
     try {
       localStorage.setItem(apptKey, JSON.stringify(appointments));
     } catch {
@@ -116,7 +131,14 @@ export function CounselorDashboardPage({
   const isCounselor = userAccount?.role === 'counselor' || userAccount?.role === 'admin';
 
   useEffect(() => {
-    if (!isAuthenticated || !userAccount || !isCounselor) return;
+    if (!isAuthenticated || !userAccount || !isCounselor) {
+      setStudents([]);
+      setSelectedStudent(null);
+      setStudentResult(null);
+      setStudentRoadmaps([]);
+      setFeedbackList([]);
+      return;
+    }
     setLoading(true);
     getAuthorizedStudentsForCounselor(userAccount.uid)
       .then((list) => {
@@ -124,26 +146,32 @@ export function CounselorDashboardPage({
         if (list.length > 0) {
           setApptStudent(list[0].displayName);
           void selectStudent(list[0]);
+        } else {
+          setSelectedStudent(null);
+          setStudentResult(null);
+          setStudentRoadmaps([]);
+          setFeedbackList([]);
         }
       })
-      .catch((err) => setErrorMsg(err instanceof Error ? err.message : t(lang, 'errorGeneric')))
+      .catch((err) => setErrorMsg(formatUserFacingFirebaseError(err, lang)))
       .finally(() => setLoading(false));
   }, [isAuthenticated, userAccount?.uid, isCounselor]);
 
   const selectStudent = async (student: StudentProfileData) => {
     setSelectedStudent(student);
     setErrorMsg('');
+    const viewerRole = userAccount?.role === 'admin' ? 'admin' : 'counselor';
     try {
       const [res, fbs, rms] = await Promise.all([
-        getLatestAssessmentResult(student.userId, student.classLevel),
-        getCounselorFeedbackForStudent(student.userId),
-        getStudentRoadmaps(student.userId).catch(() => []),
+        getLatestAssessmentResult(student.userId, student.classLevel, viewerRole),
+        getCounselorFeedbackForStudent(student.userId, viewerRole),
+        getStudentRoadmaps(student.userId, viewerRole).catch(() => []),
       ]);
       setStudentResult(res);
       setFeedbackList(fbs);
       setStudentRoadmaps(rms);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t(lang, 'errorGeneric'));
+      setErrorMsg(formatUserFacingFirebaseError(err, lang));
     }
   };
 
@@ -188,10 +216,11 @@ export function CounselorDashboardPage({
       setFeedbackText('');
       setNextStepsRaw('');
       showToast('Counselor feedback saved and shared with student & parent.', 'success');
-      const updated = await getCounselorFeedbackForStudent(selectedStudent.userId);
+      const viewerRole = userAccount.role === 'admin' ? 'admin' : 'counselor';
+      const updated = await getCounselorFeedbackForStudent(selectedStudent.userId, viewerRole);
       setFeedbackList(updated);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     } finally {

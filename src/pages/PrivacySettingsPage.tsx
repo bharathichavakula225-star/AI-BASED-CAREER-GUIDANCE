@@ -9,7 +9,10 @@ import type {
   UserAccountData,
 } from '@/src/types/career';
 import { deleteStudentPersonalData } from '@/src/services/dataService';
+import { formatUserFacingFirebaseError } from '@/src/lib/firestoreError';
+import type { FirebaseHealthReport } from '@/src/lib/firebaseHealth';
 import { ConfirmDialog } from '@/src/components/ConfirmDialog';
+import { FirebaseStatusCard } from '@/src/components/FirebaseStatusCard';
 import { useToast } from '@/src/components/ToastContext';
 import { t } from '@/src/i18n/translations';
 
@@ -22,6 +25,9 @@ interface PrivacySettingsPageProps {
   savedCareers: SavedCareerData[];
   roadmaps: RoadmapRecord[];
   onAfterDelete: () => void;
+  firebaseHealth?: FirebaseHealthReport;
+  checkingHealth?: boolean;
+  onRefreshHealth?: () => void;
 }
 
 export function PrivacySettingsPage({
@@ -33,6 +39,9 @@ export function PrivacySettingsPage({
   savedCareers,
   roadmaps,
   onAfterDelete,
+  firebaseHealth,
+  checkingHealth = false,
+  onRefreshHealth,
 }: PrivacySettingsPageProps) {
   const { showToast } = useToast();
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -77,7 +86,7 @@ export function PrivacySettingsPage({
       );
       onAfterDelete();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     } finally {
@@ -129,6 +138,14 @@ export function PrivacySettingsPage({
         <div className="app-alert app-alert-danger text-sm">
           {errorMsg}
         </div>
+      )}
+
+      {firebaseHealth && (
+        <FirebaseStatusCard
+          report={firebaseHealth}
+          checking={checkingHealth}
+          onRefresh={onRefreshHealth}
+        />
       )}
 
       {/* Transparent Privacy Notice */}

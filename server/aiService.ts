@@ -16,8 +16,27 @@ import type {
 import type { AIServiceType, Language } from '../src/types/career';
 
 export const GEMINI_MODEL = 'gemini-4-hydrogen';
-const REQUEST_TIMEOUT_MS = 25_000;
+const REQUEST_TIMEOUT_MS = 20_000;
+const MAX_TOTAL_BUDGET_MS = 26_000;
 const MAX_RETRIES = 2;
+
+let cachedAiClient: { apiKey: string; client: GoogleGenAI } | null = null;
+
+function resolveGeminiApiKey(): string {
+  return (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
+}
+
+function getGeminiClient(apiKey: string): GoogleGenAI {
+  if (cachedAiClient && cachedAiClient.apiKey === apiKey) {
+    return cachedAiClient.client;
+  }
+  const client = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+  cachedAiClient = { apiKey, client };
+  return client;
+}
 
 // Sliding-window per-UID/IP rate limiter: 20 requests per 60 seconds
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -99,40 +118,105 @@ function setCached(cacheKey: string, data: UnifiedAIResponse): void {
 }
 
 export function getAIMetricsSnapshot() {
-  const completed = Math.max(1, metrics.totalRequests - metrics.errors);
+  const liveCompletions = Math.max(1, metrics.totalRequests - metrics.errors - metrics.cacheHits);
   return {
     model: GEMINI_MODEL,
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured: Boolean(resolveGeminiApiKey()),
     totalRequests: metrics.totalRequests,
     cacheHits: metrics.cacheHits,
     cacheEntries: responseCache.size,
     rateLimited: metrics.rateLimited,
     safetyFlagged: metrics.safetyFlagged,
     errors: metrics.errors,
-    avgLatencyMs: Math.round(metrics.totalLatencyMs / completed),
+    avgLatencyMs: Math.round(metrics.totalLatencyMs / liveCompletions),
     byService: { ...metrics.byService },
   };
 }
 
 export class AIServiceError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  retryable?: boolean;
+  constructor(status: number, message: string, retryable = false) {
     super(message);
     this.status = status;
+    this.retryable = retryable;
   }
 }
 
-function isTransientError(msg: string): boolean {
-  const upper = msg.toUpperCase();
+function isTransientError(err: unknown): boolean {
+  if (err instanceof AIServiceError) {
+    return Boolean(err.retryable);
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toUpperCase();
+  if (
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('UNAUTHENTICATED') ||
+    msg.includes('INVALID_ARGUMENT') ||
+    msg.includes('NOT_FOUND')
+  ) {
+    return false;
+  }
   return (
-    upper.includes('429') ||
-    upper.includes('503') ||
-    upper.includes('500') ||
-    upper.includes('UNAVAILABLE') ||
-    upper.includes('TIMEOUT') ||
-    upper.includes('ECONNRESET') ||
-    upper.includes('FETCH')
+    msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('500') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('TIMEOUT') ||
+    msg.includes('ECONNRESET') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('FETCH')
   );
+}
+
+function extractInteractionText(interaction: unknown): string {
+  if (!interaction || typeof interaction !== 'object') return '';
+  const obj = interaction as {
+    output_text?: unknown;
+    steps?: Array<{ type?: string; content?: unknown }>;
+  };
+  if (typeof obj.output_text === 'string' && obj.output_text.trim().length > 0) {
+    return obj.output_text.trim();
+  }
+  if (Array.isArray(obj.steps)) {
+    const parts: string[] = [];
+    for (const step of obj.steps) {
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        for (const item of step.content) {
+          if (typeof item === 'string') {
+            parts.push(item);
+          } else if (item && typeof item === 'object' && 'text' in item && typeof (item as { text?: unknown }).text === 'string') {
+            parts.push((item as { text: string }).text);
+          }
+        }
+      }
+    }
+    return parts.join('').trim();
+  }
+  return '';
+}
+
+function parseStructuredJson(rawText: string): unknown {
+  const stripped = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(stripped);
+  } catch {
+    const firstBrace = stripped.indexOf('{');
+    const lastBrace = stripped.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        return JSON.parse(stripped.slice(firstBrace, lastBrace + 1));
+      } catch {
+        // Fall through to AIServiceError
+      }
+    }
+    throw new AIServiceError(502, 'AI service returned an unexpected response format. Please try again.', true);
+  }
 }
 
 async function sleep(ms: number): Promise<void> {
@@ -152,7 +236,7 @@ async function invokeGeminiStructured(params: {
   promptChars: number;
   responseChars: number;
 }> {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = resolveGeminiApiKey();
   if (!apiKey) {
     throw new AIServiceError(
       503,
@@ -164,14 +248,15 @@ async function invokeGeminiStructured(params: {
   metrics.totalRequests += 1;
   metrics.byService[params.serviceType] += 1;
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
+  const ai = getGeminiClient(apiKey);
 
   let lastError: unknown = null;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+    if (Date.now() - startedAt > MAX_TOTAL_BUDGET_MS) {
+      break;
+    }
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
       const interaction = await Promise.race([
         ai.interactions.create({
@@ -185,20 +270,23 @@ async function invokeGeminiStructured(params: {
             schema: UNIFIED_AI_JSON_SCHEMA,
           },
         }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('TIMEOUT: Gemini request exceeded 25s limit')), REQUEST_TIMEOUT_MS)
-        ),
+        new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(
+            () => reject(new Error('TIMEOUT: Gemini request exceeded 25s limit')),
+            REQUEST_TIMEOUT_MS
+          );
+        }),
       ]);
 
-      const rawText = interaction.output_text?.trim();
+      const rawText = extractInteractionText(interaction);
       if (!rawText) {
-        throw new AIServiceError(502, 'AI service returned an empty response. Please try again.');
+        throw new AIServiceError(502, 'AI service returned an empty response. Please try again.', true);
       }
 
-      const parsed = JSON.parse(rawText);
+      const parsed = parseStructuredJson(rawText);
       const checked = validateAndSanitizeAIResponse(parsed, params.language);
       if (!checked.ok) {
-        throw new AIServiceError(502, checked.error);
+        throw new AIServiceError(502, checked.error, true);
       }
 
       if (checked.safetyFlagged) {
@@ -217,18 +305,36 @@ async function invokeGeminiStructured(params: {
       };
     } catch (err) {
       lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
+      const upperMsg = (err instanceof Error ? err.message : String(err)).toUpperCase();
 
-      if (msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
+      if (
+        upperMsg.includes('PERMISSION_DENIED') ||
+        upperMsg.includes('API_KEY_INVALID') ||
+        upperMsg.includes('UNAUTHENTICATED')
+      ) {
         metrics.errors += 1;
         throw new AIServiceError(502, 'Gemini API key configuration error. Check GEMINI_API_KEY in Settings > Secrets.');
       }
 
-      if (attempt < MAX_RETRIES && isTransientError(msg)) {
+      if (upperMsg.includes('NOT_FOUND')) {
+        metrics.errors += 1;
+        throw new AIServiceError(502, `Configured Gemini model (${GEMINI_MODEL}) was not found or is unavailable for this key.`);
+      }
+
+      if (upperMsg.includes('INVALID_ARGUMENT')) {
+        metrics.errors += 1;
+        throw new AIServiceError(400, 'The AI request could not be processed due to invalid input format.');
+      }
+
+      if (attempt < MAX_RETRIES && isTransientError(err)) {
         await sleep(500 * Math.pow(2, attempt));
         continue;
       }
       break;
+    } finally {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
     }
   }
 
@@ -237,10 +343,10 @@ async function invokeGeminiStructured(params: {
     throw lastError;
   }
   const finalMsg = lastError instanceof Error ? lastError.message : String(lastError);
-  if (finalMsg.includes('RESOURCE_EXHAUSTED')) {
+  if (finalMsg.toUpperCase().includes('RESOURCE_EXHAUSTED') || finalMsg.includes('429')) {
     throw new AIServiceError(429, 'AI quota limit reached temporarily. Please wait a moment and try again.');
   }
-  if (finalMsg.includes('TIMEOUT')) {
+  if (finalMsg.toUpperCase().includes('TIMEOUT')) {
     throw new AIServiceError(504, 'AI service timed out. Please try a shorter question.');
   }
   throw new AIServiceError(500, 'Unable to reach AI Career Navigator right now. Please try again.');

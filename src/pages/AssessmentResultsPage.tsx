@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -56,6 +56,11 @@ export function AssessmentResultsPage({
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [showFormula, setShowFormula] = useState(false);
+
+  useEffect(() => {
+    setAiReport(null);
+    setAiError(null);
+  }, [result?.id, result?.overallCoverage]);
 
   if (!result) {
     return (

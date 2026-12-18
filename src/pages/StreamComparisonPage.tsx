@@ -59,6 +59,11 @@ export function StreamComparisonPage({
     }
   }, [initialStreamCode, paths]);
 
+  useEffect(() => {
+    setAiResponse(null);
+    setAiError(null);
+  }, [focusedStreamCode]);
+
   const toggleSelect = (code: string) => {
     setFocusedStreamCode(code);
     onSelectStreamCode?.(code);

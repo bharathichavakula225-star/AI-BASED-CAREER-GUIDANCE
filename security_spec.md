@@ -1,7 +1,7 @@
 # Security Specification & Payload-First Security TDD
 
 ## 1. Data Invariants
-1. **User Role Integrity**: A user creating `/users/{userId}` may only set `role` to `'student'` or `'parent'` (never self-escalating to `'admin'` or `'counselor'`). Only verified Admins (`admins/{uid}` or verified bootstrap email `bharathichavakula225@gmail.com`) may update another user's `role`.
+1. **User Role Integrity**: A user creating `/users/{userId}` may only set `role` to `'student'` or `'parent'` (never self-escalating to `'admin'` or `'counselor'`). Only verified Admins (`admins/{uid}` or verified bootstrap emails `bharathichavakula6@gmail.com` / `bharathichavakula225@gmail.com`) may update another user's `role`.
 2. **PII Isolation**: User emails and optional school/contact metadata live in `/users/{userId}/private/info` and are readable only by the owner (`request.auth.uid == userId`) or Admin.
 3. **Minor Record Privacy**: A student's `student_profiles`, `student_answers`, `assessment_results`, `recommendations`, `saved_careers`, `roadmaps`, and `reports` are accessible ONLY to:
    - the student (`studentUid == request.auth.uid`),

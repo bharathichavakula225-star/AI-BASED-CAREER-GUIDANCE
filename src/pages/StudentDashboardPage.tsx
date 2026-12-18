@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bookmark,
@@ -108,12 +108,13 @@ export function StudentDashboardPage({
     [lang, roadmaps.length]
   );
 
+  const loadedGoalsKeyRef = useRef<string>(storageKey);
   const [weeklyGoals, setWeeklyGoals] = useState<WeeklyGoal[]>(() => {
     try {
       const saved = localStorage.getItem(storageKey);
-      if (saved) {
+      if (saved !== null) {
         const parsed = JSON.parse(saved) as WeeklyGoal[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
     } catch {
       // Ignore storage errors
@@ -123,6 +124,26 @@ export function StudentDashboardPage({
   const [newGoalText, setNewGoalText] = useState('');
 
   useEffect(() => {
+    if (loadedGoalsKeyRef.current !== storageKey) {
+      loadedGoalsKeyRef.current = storageKey;
+      try {
+        const saved = localStorage.getItem(storageKey);
+        if (saved !== null) {
+          const parsed = JSON.parse(saved) as WeeklyGoal[];
+          if (Array.isArray(parsed)) {
+            setWeeklyGoals(parsed);
+            return;
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      setWeeklyGoals(defaultGoals);
+    }
+  }, [storageKey, defaultGoals]);
+
+  useEffect(() => {
+    if (loadedGoalsKeyRef.current !== storageKey) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify(weeklyGoals));
     } catch {

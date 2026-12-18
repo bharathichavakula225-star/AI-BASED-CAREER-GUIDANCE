@@ -16,6 +16,7 @@ import type {
 } from '@/src/types/career';
 import { ConfirmDialog } from '@/src/components/ConfirmDialog';
 import { useToast } from '@/src/components/ToastContext';
+import { formatUserFacingFirebaseError } from '@/src/lib/firestoreError';
 import { t } from '@/src/i18n/translations';
 
 interface AssessmentQuestionsPageProps {
@@ -148,7 +149,7 @@ export function AssessmentQuestionsPage({
       showToast(lang === 'te' ? 'పురోగతి సేవ్ చేయబడింది.' : 'Progress saved. Resume anytime.', 'success');
       onExitToDashboard();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t(lang, 'errorGeneric'));
+      setErrorMsg(formatUserFacingFirebaseError(err, lang));
     } finally {
       setSaving(false);
     }
@@ -184,7 +185,7 @@ export function AssessmentQuestionsPage({
       showToast(lang === 'te' ? 'అన్వేషణ నివేదిక సిద్ధమైంది!' : 'Exploration report generated!', 'success');
     } catch (err) {
       setCompletedTransition(false);
-      setErrorMsg(err instanceof Error ? err.message : t(lang, 'errorGeneric'));
+      setErrorMsg(formatUserFacingFirebaseError(err, lang));
     } finally {
       setSaving(false);
     }

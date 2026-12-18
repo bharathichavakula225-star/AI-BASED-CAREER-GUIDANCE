@@ -13,7 +13,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from '@/src/firebase';
+import { auth, db } from '@/src/firebase';
 import { handleFirestoreError, OperationType } from '@/src/lib/firestoreError';
 import { CAREERS_LIBRARY } from '@/src/data/careersData';
 import { EDUCATION_PATHS } from '@/src/data/educationPathsData';
@@ -42,7 +42,10 @@ import type {
   UserRole,
 } from '@/src/types/career';
 
-const BOOTSTRAP_ADMIN_EMAIL = 'bharathichavakula225@gmail.com';
+const BOOTSTRAP_ADMIN_EMAILS = new Set([
+  'bharathichavakula6@gmail.com',
+  'bharathichavakula225@gmail.com',
+]);
 
 function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'item';
@@ -111,7 +114,7 @@ export async function createOrUpdateUserAccount(params: {
   schoolName?: string;
 }): Promise<UserAccountData> {
   const path = `users/${params.uid}`;
-  const isBootstrapAdmin = params.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+  const isBootstrapAdmin = BOOTSTRAP_ADMIN_EMAILS.has(params.email.toLowerCase());
 
   try {
     const existingSnap = await getDoc(doc(db, 'users', params.uid));
@@ -249,16 +252,25 @@ export async function saveStudentProfile(
       await setDoc(doc(db, 'student_profiles', uid), cleanPayload);
     }
 
-    // Ensure guardian_links lookup doc exists for parent verification
+    // Ensure guardian_links lookup doc exists and stays in sync for parent verification
     const linkRef = doc(db, 'guardian_links', linkCode);
     const linkSnap = await getDoc(linkRef);
+    const safeLinkDisplayName = truncateStr(input.displayName, 100);
     if (!linkSnap.exists()) {
       await setDoc(linkRef, {
         linkCode,
         studentUid: uid,
-        studentDisplayName: truncateStr(input.displayName, 100),
+        studentDisplayName: safeLinkDisplayName,
         classLevel: input.classLevel,
         createdAt: serverTimestamp(),
+      });
+    } else if (
+      linkSnap.data().studentDisplayName !== safeLinkDisplayName ||
+      linkSnap.data().classLevel !== input.classLevel
+    ) {
+      await updateDoc(linkRef, {
+        studentDisplayName: safeLinkDisplayName,
+        classLevel: input.classLevel,
       });
     }
 
@@ -520,32 +532,29 @@ export async function saveAssessmentResultAndRecommendations(params: {
     }
 
     const reportRef = doc(db, 'reports', reportId);
-    const existingRep = await getDoc(reportRef);
-    if (!existingRep.exists()) {
-      batch.set(reportRef, {
-        studentUid: params.result.studentUid,
-        ...linkFields,
-        resultId,
-        title: `Class ${params.profile.classLevel} Career Exploration Report`,
-        exploratoryDisclaimer:
-          'Exploratory report only. Not a definitive career decision or future prediction. Review with parents, teachers, and counselors.',
-        summaryData: {
-          classLevel: params.profile.classLevel,
-          board: params.profile.board,
-          state: params.profile.state,
-          overallCoverage: params.result.overallCoverage,
-          confidenceLevel: params.result.confidenceLevel,
-          dimensionScores: params.result.dimensionScores,
-          topCareerTitles: topRecs.slice(0, 3).map((r) => r.career?.titleEn || r.careerId),
-          nextSteps: [
-            'Compare Class 10 stream pathways side by side',
-            'Explore at least 2 careers outside top matches',
-            'Discuss findings with parents and school counselor',
-          ],
-        },
-        createdAt: serverTimestamp(),
-      });
-    }
+    batch.set(reportRef, {
+      studentUid: params.result.studentUid,
+      ...linkFields,
+      resultId,
+      title: `Class ${params.profile.classLevel} Career Exploration Report`,
+      exploratoryDisclaimer:
+        'Exploratory report only. Not a definitive career decision or future prediction. Review with parents, teachers, and counselors.',
+      summaryData: {
+        classLevel: params.profile.classLevel,
+        board: params.profile.board,
+        state: params.profile.state,
+        overallCoverage: params.result.overallCoverage,
+        confidenceLevel: params.result.confidenceLevel,
+        dimensionScores: params.result.dimensionScores,
+        topCareerTitles: topRecs.slice(0, 3).map((r) => r.career?.titleEn || r.careerId),
+        nextSteps: [
+          'Compare Class 10 stream pathways side by side',
+          'Explore at least 2 careers outside top matches',
+          'Discuss findings with parents and school counselor',
+        ],
+      },
+      createdAt: serverTimestamp(),
+    });
 
     await batch.commit();
 
@@ -563,19 +572,39 @@ export async function saveAssessmentResultAndRecommendations(params: {
   }
 }
 
-export async function getLatestAssessmentResult(studentUid: string, classLevel: ClassLevel): Promise<AssessmentResultData | null> {
+export async function getLatestAssessmentResult(
+  studentUid: string,
+  classLevel: ClassLevel,
+  viewerRole: 'student' | 'parent' | 'counselor' | 'admin' = 'student'
+): Promise<AssessmentResultData | null> {
   const assessmentId = classLevel === '9' ? 'class9_exploratory_v1' : 'class10_exploratory_v1';
   const resultId = `${studentUid}_${assessmentId}_latest`;
+  const currentUid = auth.currentUser?.uid;
   try {
-    const snap = await getDoc(doc(db, 'assessment_results', resultId));
-    if (snap.exists()) {
-      return { id: snap.id, ...(snap.data() as AssessmentResultData) };
+    if (viewerRole === 'student' || viewerRole === 'admin' || currentUid === studentUid) {
+      const snap = await getDoc(doc(db, 'assessment_results', resultId));
+      if (snap.exists()) {
+        return { id: snap.id, ...(snap.data() as AssessmentResultData) };
+      }
+      const q = query(collection(db, 'assessment_results'), where('studentUid', '==', studentUid), limit(5));
+      const listSnap = await getDocs(q);
+      if (listSnap.empty) return null;
+      const first = listSnap.docs[0];
+      return { id: first.id, ...(first.data() as AssessmentResultData) };
     }
-    const q = query(collection(db, 'assessment_results'), where('studentUid', '==', studentUid), limit(5));
+
+    if (!currentUid) return null;
+    const accessField = viewerRole === 'parent' ? 'authorizedGuardianUid' : 'authorizedCounselorUid';
+    const q = query(
+      collection(db, 'assessment_results'),
+      where('studentUid', '==', studentUid),
+      where(accessField, '==', currentUid),
+      limit(5)
+    );
     const listSnap = await getDocs(q);
     if (listSnap.empty) return null;
-    const first = listSnap.docs[0];
-    return { id: first.id, ...(first.data() as AssessmentResultData) };
+    const preferred = listSnap.docs.find((d) => d.id === resultId) || listSnap.docs[0];
+    return { id: preferred.id, ...(preferred.data() as AssessmentResultData) };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `assessment_results/${resultId}`);
   }
@@ -627,9 +656,19 @@ export async function toggleSavedCareer(studentUid: string, careerId: string, cu
 }
 
 // --- Roadmaps ---
-export async function getStudentRoadmaps(studentUid: string): Promise<RoadmapRecord[]> {
+export async function getStudentRoadmaps(
+  studentUid: string,
+  viewerRole: 'student' | 'parent' | 'counselor' | 'admin' = 'student'
+): Promise<RoadmapRecord[]> {
+  const currentUid = auth.currentUser?.uid;
   try {
-    const q = query(collection(db, 'roadmaps'), where('studentUid', '==', studentUid), limit(20));
+    const constraints = [where('studentUid', '==', studentUid)];
+    if (viewerRole === 'parent' && currentUid && currentUid !== studentUid) {
+      constraints.push(where('authorizedGuardianUid', '==', currentUid));
+    } else if (viewerRole === 'counselor' && currentUid && currentUid !== studentUid) {
+      constraints.push(where('authorizedCounselorUid', '==', currentUid));
+    }
+    const q = query(collection(db, 'roadmaps'), ...constraints, limit(20));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as RoadmapRecord) }));
   } catch (error) {
@@ -670,9 +709,19 @@ export async function saveStudentRoadmap(roadmap: RoadmapRecord, profile?: Stude
 }
 
 // --- Counselor Feedback ---
-export async function getCounselorFeedbackForStudent(studentUid: string): Promise<CounselorFeedbackData[]> {
+export async function getCounselorFeedbackForStudent(
+  studentUid: string,
+  viewerRole: 'student' | 'parent' | 'counselor' | 'admin' = 'student'
+): Promise<CounselorFeedbackData[]> {
+  const currentUid = auth.currentUser?.uid;
   try {
-    const q = query(collection(db, 'counselor_feedback'), where('studentUid', '==', studentUid), limit(30));
+    const constraints = [where('studentUid', '==', studentUid)];
+    if (viewerRole === 'parent' && currentUid && currentUid !== studentUid) {
+      constraints.push(where('authorizedGuardianUid', '==', currentUid));
+    } else if (viewerRole === 'counselor' && currentUid && currentUid !== studentUid) {
+      constraints.push(where('counselorUid', '==', currentUid));
+    }
+    const q = query(collection(db, 'counselor_feedback'), ...constraints, limit(30));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as CounselorFeedbackData) }));
   } catch (error) {
@@ -805,6 +854,9 @@ export async function deleteCareerOverride(careerId: string, adminUid: string): 
 
 export async function loadQuestionsForClass(classLevel: ClassLevel): Promise<AssessmentQuestion[]> {
   const defaults = getQuestionsByClass(classLevel);
+  if (!auth.currentUser) {
+    return defaults;
+  }
   try {
     const q = query(collection(db, 'questions'), where('classLevel', '==', classLevel), limit(100));
     const snap = await getDocs(q);
@@ -919,6 +971,63 @@ export async function adminFetchStudentProfiles(): Promise<StudentProfileData[]>
   }
 }
 
+export async function syncStudentAccessLinks(params: {
+  studentUid: string;
+  authorizedGuardianUid?: string;
+  authorizedCounselorUid?: string;
+}): Promise<void> {
+  const { studentUid, authorizedGuardianUid, authorizedCounselorUid } = params;
+  if (!authorizedGuardianUid && !authorizedCounselorUid) return;
+
+  const targetCollections = [
+    'student_answers',
+    'assessment_results',
+    'recommendations',
+    'roadmaps',
+    'reports',
+  ] as const;
+
+  const batch = writeBatch(db);
+  let updatesCount = 0;
+
+  for (const colName of targetCollections) {
+    try {
+      const snap = await getDocs(
+        query(collection(db, colName), where('studentUid', '==', studentUid), limit(25))
+      );
+      for (const d of snap.docs) {
+        const data = d.data() as Record<string, unknown>;
+        const patch: Record<string, unknown> = {};
+        if (
+          authorizedGuardianUid !== undefined &&
+          data.authorizedGuardianUid !== authorizedGuardianUid
+        ) {
+          patch.authorizedGuardianUid = authorizedGuardianUid;
+        }
+        if (
+          authorizedCounselorUid !== undefined &&
+          data.authorizedCounselorUid !== authorizedCounselorUid
+        ) {
+          patch.authorizedCounselorUid = authorizedCounselorUid;
+        }
+        if (Object.keys(patch).length > 0) {
+          if (colName !== 'recommendations' && colName !== 'reports') {
+            patch.updatedAt = serverTimestamp();
+          }
+          batch.update(d.ref, patch);
+          updatesCount += 1;
+        }
+      }
+    } catch {
+      // Skip collection if viewer permissions prohibit syncing it directly
+    }
+  }
+
+  if (updatesCount > 0) {
+    await batch.commit();
+  }
+}
+
 export async function adminAssignCounselorToStudent(studentUid: string, counselorUid: string, adminUid: string): Promise<void> {
   const path = `student_profiles/${studentUid}`;
   try {
@@ -926,13 +1035,17 @@ export async function adminAssignCounselorToStudent(studentUid: string, counselo
       linkedCounselorUid: counselorUid,
       updatedAt: serverTimestamp(),
     });
+    await syncStudentAccessLinks({
+      studentUid,
+      authorizedCounselorUid: counselorUid,
+    });
     await logAuditEvent({
       actorUid: adminUid,
       actorRole: 'admin',
       action: 'COUNSELOR_ASSIGNED',
       targetCollection: 'student_profiles',
       targetId: studentUid,
-      details: `Assigned counselor ${counselorUid}`,
+      details: counselorUid ? `Assigned counselor ${counselorUid}` : 'Unassigned counselor',
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1015,6 +1128,7 @@ export async function deleteStudentPersonalData(studentUid: string): Promise<voi
       'roadmaps',
       'reports',
       'guardian_consents',
+      'counselor_feedback',
     ];
 
     for (const colName of colNames) {
@@ -1040,3 +1154,39 @@ export async function deleteStudentPersonalData(studentUid: string): Promise<voi
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// Canonical Phase 4 API aliases (delegating without duplicating logic)
+export const createStudentProfile = saveStudentProfile;
+export const updateStudentProfile = saveStudentProfile;
+export const saveAssessmentResult = saveAssessmentResultAndRecommendations;
+export const getAssessmentResults = getStudentAssessmentHistory;
+export const getParentLinkedStudents = getLinkedStudentsForGuardian;
+export const getCounselorAssignedStudents = getAuthorizedStudentsForCounselor;
+
+export async function saveCareerRecommendation(studentUid: string, careerId: string): Promise<void> {
+  return toggleSavedCareer(studentUid, careerId, false);
+}
+
+export async function saveCareerReport(params: {
+  report: ReportRecord;
+  profile?: StudentProfileData | null;
+}): Promise<string> {
+  const reportId = sanitizeId(params.report.id || `${params.report.studentUid}_report_latest`);
+  const path = `reports/${reportId}`;
+  try {
+    await setDoc(doc(db, 'reports', reportId), {
+      studentUid: params.report.studentUid,
+      ...(params.profile?.linkedGuardianUid ? { authorizedGuardianUid: params.profile.linkedGuardianUid } : {}),
+      ...(params.profile?.linkedCounselorUid ? { authorizedCounselorUid: params.profile.linkedCounselorUid } : {}),
+      resultId: params.report.resultId,
+      title: truncateStr(params.report.title, 160),
+      exploratoryDisclaimer: truncateStr(params.report.exploratoryDisclaimer, 500),
+      summaryData: params.report.summaryData,
+      createdAt: serverTimestamp(),
+    });
+    return reportId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+

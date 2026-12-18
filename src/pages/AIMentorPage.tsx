@@ -97,6 +97,7 @@ export function AIMentorPage({
   const { showToast } = useToast();
   const storageKey = `aicn_mentor_sessions_${studentUid}`;
 
+  const loadedStorageKeyRef = useRef<string>(storageKey);
   const [conversations, setConversations] = useState<SavedConversation[]>(() => {
     try {
       const raw = localStorage.getItem(storageKey);
@@ -116,12 +117,34 @@ export function AIMentorPage({
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (profile) {
+      setUseStudentContext(Boolean(profile.consentStatus === 'verified' || profile.classLevel));
+    }
+  }, [profile]);
+
+  useEffect(() => {
+    if (loadedStorageKeyRef.current !== storageKey) {
+      loadedStorageKeyRef.current = storageKey;
+      try {
+        const raw = localStorage.getItem(storageKey);
+        setConversations(raw ? (JSON.parse(raw) as SavedConversation[]) : []);
+      } catch {
+        setConversations([]);
+      }
+      setActiveSessionId(`chat_${Date.now()}`);
+      setMessages([]);
+      setErrorMsg('');
+    }
+  }, [storageKey]);
+
+  useEffect(() => {
     if (initialPrompt) {
       setInput(initialPrompt);
     }
   }, [initialPrompt]);
 
   useEffect(() => {
+    if (loadedStorageKeyRef.current !== storageKey) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify(conversations.slice(0, 10)));
     } catch {
@@ -192,12 +215,13 @@ export function AIMentorPage({
     }
 
     setErrorMsg('');
+    const previousMessages = messages;
     const userMsg: ChatMessage = {
       id: `u_${Date.now()}`,
       role: 'user',
       text: promptText,
     };
-    const nextHistory = [...messages, userMsg];
+    const nextHistory = [...previousMessages, userMsg];
     setMessages(nextHistory);
     persistCurrentMessages(nextHistory);
     if (!textOverride) setInput('');
@@ -212,7 +236,7 @@ export function AIMentorPage({
       const structured = await askCareerMentor({
         message: promptText,
         language: lang,
-        history: messages.slice(-6).map((m) => ({ role: m.role, text: m.text })),
+        history: previousMessages.slice(-6).map((m) => ({ role: m.role, text: m.text })),
         useStudentContext: Boolean(safeContext),
         studentContext: safeContext,
       });
@@ -227,6 +251,9 @@ export function AIMentorPage({
       setMessages(withReply);
       persistCurrentMessages(withReply);
     } catch (err) {
+      setMessages(previousMessages);
+      persistCurrentMessages(previousMessages);
+      if (!textOverride) setInput(promptText);
       const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
       setErrorMsg(msg);
       showToast(msg, 'error');

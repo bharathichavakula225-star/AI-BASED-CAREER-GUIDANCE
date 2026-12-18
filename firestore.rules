@@ -36,7 +36,7 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (request.auth.token.email == 'bharathichavakula225@gmail.com' && request.auth.token.email_verified == true)
+        (request.auth.token.email in ['bharathichavakula6@gmail.com', 'bharathichavakula225@gmail.com'] && request.auth.token.email_verified == true)
       );
     }
 
@@ -54,8 +54,11 @@ service cloud.firestore {
     function canAccessStudent(studentUid) {
       return isOwner(studentUid) || isAdmin() || (
         exists(/databases/$(database)/documents/student_profiles/$(studentUid)) && (
-          get(/databases/$(database)/documents/student_profiles/$(studentUid)).data.linkedGuardianUid == request.auth.uid ||
-          (get(/databases/$(database)/documents/student_profiles/$(studentUid)).data.linkedCounselorUid == request.auth.uid && isCounselor())
+          ('linkedGuardianUid' in get(/databases/$(database)/documents/student_profiles/$(studentUid)).data &&
+            get(/databases/$(database)/documents/student_profiles/$(studentUid)).data.linkedGuardianUid == request.auth.uid) ||
+          ('linkedCounselorUid' in get(/databases/$(database)/documents/student_profiles/$(studentUid)).data &&
+            get(/databases/$(database)/documents/student_profiles/$(studentUid)).data.linkedCounselorUid == request.auth.uid &&
+            isCounselor())
         )
       );
     }
@@ -356,8 +359,9 @@ service cloud.firestore {
           ) ||
           (
             isSignedIn() &&
+            'guardianLinkCode' in existing() &&
             existing().guardianLinkCode == incoming().guardianLinkCode &&
-            (existing().linkedGuardianUid == null || existing().linkedGuardianUid == '' || existing().linkedGuardianUid == request.auth.uid) &&
+            (!('linkedGuardianUid' in existing()) || existing().linkedGuardianUid == null || existing().linkedGuardianUid == '' || existing().linkedGuardianUid == request.auth.uid) &&
             incoming().linkedGuardianUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['linkedGuardianUid', 'consentStatus', 'updatedAt'])
           )
@@ -374,13 +378,23 @@ service cloud.firestore {
         isValidGuardianLink(incoming()) &&
         incoming().linkCode == linkCode &&
         incoming().createdAt == request.time;
-      allow update: if false;
+      allow update: if isValidId(linkCode) &&
+        isOwner(existing().studentUid) &&
+        isValidGuardianLink(incoming()) &&
+        incoming().linkCode == existing().linkCode &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['studentDisplayName', 'classLevel']);
       allow delete: if isValidId(linkCode) && (isOwner(existing().studentUid) || isAdmin());
     }
 
     // --- Guardian Consents (DPDP Act Workflow) ---
     match /guardian_consents/{consentId} {
-      allow get: if isValidId(consentId) && (isAdmin() || isOwner(existing().studentUid) || isOwner(existing().guardianUid));
+      allow get: if isValidId(consentId) && (
+        isAdmin() ||
+        (resource == null && isSignedIn() && consentId.matches('.*_' + request.auth.uid + '$')) ||
+        (resource != null && (isOwner(existing().studentUid) || isOwner(existing().guardianUid)))
+      );
       allow list: if isAdmin() || (
         isSignedIn() && (resource.data.studentUid == request.auth.uid || resource.data.guardianUid == request.auth.uid)
       );
@@ -452,7 +466,10 @@ service cloud.firestore {
 
     // --- Student Assessment Attempts ---
     match /student_answers/{attemptId} {
-      allow get: if isValidId(attemptId) && canAccessStudent(existing().studentUid);
+      allow get: if isValidId(attemptId) && (
+        (resource == null && isSignedIn() && attemptId.matches('^' + request.auth.uid + '_.*')) ||
+        (resource != null && canAccessStudent(existing().studentUid))
+      );
       allow list: if isAdmin() || (
         isSignedIn() && (
           resource.data.studentUid == request.auth.uid ||
@@ -475,7 +492,6 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(existing().studentUid) &&
-            existing().status != 'completed' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentQuestionIndex', 'answers', 'authorizedGuardianUid', 'authorizedCounselorUid', 'updatedAt'])
           )
         );
@@ -484,7 +500,10 @@ service cloud.firestore {
 
     // --- Assessment Results ---
     match /assessment_results/{resultId} {
-      allow get: if isValidId(resultId) && canAccessStudent(existing().studentUid);
+      allow get: if isValidId(resultId) && (
+        (resource == null && isSignedIn() && resultId.matches('^' + request.auth.uid + '_.*')) ||
+        (resource != null && canAccessStudent(existing().studentUid))
+      );
       allow list: if isAdmin() || (
         isSignedIn() && (
           resource.data.studentUid == request.auth.uid ||
@@ -508,7 +527,10 @@ service cloud.firestore {
 
     // --- Recommendations ---
     match /recommendations/{recId} {
-      allow get: if isValidId(recId) && canAccessStudent(existing().studentUid);
+      allow get: if isValidId(recId) && (
+        (resource == null && isSignedIn() && recId.matches('^' + request.auth.uid + '_.*')) ||
+        (resource != null && canAccessStudent(existing().studentUid))
+      );
       allow list: if isAdmin() || (
         isSignedIn() && (
           resource.data.studentUid == request.auth.uid ||
@@ -520,13 +542,20 @@ service cloud.firestore {
         (isOwner(incoming().studentUid) || isAdmin()) &&
         isValidRecommendation(incoming()) &&
         incoming().createdAt == request.time;
-      allow update: if isValidId(recId) && isAdmin() && isValidRecommendation(incoming());
+      allow update: if isValidId(recId) &&
+        (isOwner(existing().studentUid) || isAdmin()) &&
+        isValidRecommendation(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        (incoming().createdAt == request.time || incoming().createdAt == existing().createdAt);
       allow delete: if isValidId(recId) && (isOwner(existing().studentUid) || isAdmin());
     }
 
     // --- Saved Careers ---
     match /saved_careers/{savedId} {
-      allow get: if isValidId(savedId) && canAccessStudent(existing().studentUid);
+      allow get: if isValidId(savedId) && (
+        (resource == null && isSignedIn() && savedId.matches('^' + request.auth.uid + '_.*')) ||
+        (resource != null && canAccessStudent(existing().studentUid))
+      );
       allow list: if isAdmin() || (isSignedIn() && resource.data.studentUid == request.auth.uid);
       allow create: if isValidId(savedId) &&
         isOwner(incoming().studentUid) &&
@@ -544,7 +573,10 @@ service cloud.firestore {
 
     // --- Career Roadmaps ---
     match /roadmaps/{roadmapId} {
-      allow get: if isValidId(roadmapId) && canAccessStudent(existing().studentUid);
+      allow get: if isValidId(roadmapId) && (
+        (resource == null && isSignedIn() && roadmapId.matches('^' + request.auth.uid + '_.*')) ||
+        (resource != null && canAccessStudent(existing().studentUid))
+      );
       allow list: if isAdmin() || (
         isSignedIn() && (
           resource.data.studentUid == request.auth.uid ||
@@ -571,7 +603,10 @@ service cloud.firestore {
 
     // --- Reports ---
     match /reports/{reportId} {
-      allow get: if isValidId(reportId) && canAccessStudent(existing().studentUid);
+      allow get: if isValidId(reportId) && (
+        (resource == null && isSignedIn() && reportId.matches('^' + request.auth.uid + '_.*')) ||
+        (resource != null && canAccessStudent(existing().studentUid))
+      );
       allow list: if isAdmin() || (
         isSignedIn() && (
           resource.data.studentUid == request.auth.uid ||
@@ -583,13 +618,17 @@ service cloud.firestore {
         (isOwner(incoming().studentUid) || isAdmin()) &&
         isValidReport(incoming()) &&
         incoming().createdAt == request.time;
-      allow update: if false;
+      allow update: if isValidId(reportId) &&
+        (isOwner(existing().studentUid) || isAdmin()) &&
+        isValidReport(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        (incoming().createdAt == request.time || incoming().createdAt == existing().createdAt);
       allow delete: if isValidId(reportId) && (isOwner(existing().studentUid) || isAdmin());
     }
 
     // --- Counselor Feedback ---
     match /counselor_feedback/{feedbackId} {
-      allow get: if isValidId(feedbackId) && (isAdmin() || canAccessStudent(existing().studentUid) || isOwner(existing().counselorUid));
+      allow get: if isValidId(feedbackId) && resource != null && (isAdmin() || canAccessStudent(existing().studentUid) || isOwner(existing().counselorUid));
       allow list: if isAdmin() || (
         isSignedIn() && (
           resource.data.studentUid == request.auth.uid ||
@@ -614,12 +653,12 @@ service cloud.firestore {
           isAdmin() ||
           (isOwner(existing().counselorUid) && isCounselor() && incoming().diff(existing()).affectedKeys().hasOnly(['feedbackText', 'recommendedNextSteps', 'updatedAt']))
         );
-      allow delete: if isValidId(feedbackId) && (isAdmin() || isOwner(existing().counselorUid));
+      allow delete: if isValidId(feedbackId) && (isAdmin() || isOwner(existing().counselorUid) || isOwner(existing().studentUid));
     }
 
     // --- Audit Logs (Append-Only) ---
     match /audit_logs/{logId} {
-      allow get: if isValidId(logId) && (isAdmin() || isOwner(existing().actorUid));
+      allow get: if isValidId(logId) && resource != null && (isAdmin() || isOwner(existing().actorUid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.actorUid == request.auth.uid);
       allow create: if isValidId(logId) &&
         isSignedIn() &&
@@ -631,7 +670,7 @@ service cloud.firestore {
 
     // --- AI Usage Telemetry (Append-Only, Admin Read) ---
     match /ai_usage/{usageId} {
-      allow get: if isValidId(usageId) && (isAdmin() || isOwner(existing().userUid));
+      allow get: if isValidId(usageId) && resource != null && (isAdmin() || isOwner(existing().userUid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.userUid == request.auth.uid);
       allow create: if isValidId(usageId) &&
         isSignedIn() &&

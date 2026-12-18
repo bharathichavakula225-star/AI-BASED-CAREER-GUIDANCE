@@ -27,6 +27,7 @@ import {
   linkGuardianByCode,
   updateGuardianConsentStatus,
 } from '@/src/services/dataService';
+import { formatUserFacingFirebaseError } from '@/src/lib/firestoreError';
 import { generateCareerRecommendations } from '@/src/lib/scoringEngine';
 import { DimensionCharts } from '@/src/components/DimensionCharts';
 import { CardSkeleton } from '@/src/components/Skeleton';
@@ -83,13 +84,13 @@ export function ParentDashboardPage({
   const loadChildDetails = async (student: StudentProfileData) => {
     try {
       const [res, fb] = await Promise.all([
-        getLatestAssessmentResult(student.userId, student.classLevel),
-        getCounselorFeedbackForStudent(student.userId),
+        getLatestAssessmentResult(student.userId, student.classLevel, 'parent'),
+        getCounselorFeedbackForStudent(student.userId, 'parent'),
       ]);
       setChildResult(res);
       setChildFeedback(fb);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t(lang, 'errorGeneric'));
+      setErrorMsg(formatUserFacingFirebaseError(err, lang));
     }
   };
 
@@ -112,7 +113,7 @@ export function ParentDashboardPage({
         setChildFeedback([]);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t(lang, 'errorGeneric'));
+      setErrorMsg(formatUserFacingFirebaseError(err, lang));
     } finally {
       setLoading(false);
     }
@@ -121,6 +122,13 @@ export function ParentDashboardPage({
   useEffect(() => {
     if (isAuthenticated && uid) {
       void loadGuardianData();
+    } else {
+      setStudents([]);
+      setConsents([]);
+      setSelectedStudentIdx(0);
+      setChildResult(null);
+      setChildFeedback([]);
+      setErrorMsg('');
     }
   }, [isAuthenticated, uid]);
 
@@ -158,7 +166,7 @@ export function ParentDashboardPage({
       );
       await loadGuardianData();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     } finally {
@@ -189,7 +197,7 @@ export function ParentDashboardPage({
       );
       await loadGuardianData();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t(lang, 'errorGeneric');
+      const msg = formatUserFacingFirebaseError(err, lang);
       setErrorMsg(msg);
       showToast(msg, 'error');
     } finally {

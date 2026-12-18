@@ -50,4 +50,41 @@ describe('Firestore Security Rules Structural Invariants', () => {
     expect(rulesContent).toContain("id.matches('^[a-zA-Z0-9_\\\\-]+$')");
     expect(rulesContent).toContain('request.time');
   });
+
+  it('guards optional linkedGuardianUid and linkedCounselorUid fields against undefined rule errors', () => {
+    expect(rulesContent).toContain("'linkedGuardianUid' in get(");
+    expect(rulesContent).toContain("!('linkedGuardianUid' in existing())");
+  });
+
+  it('allows verified student owners to retake assessments and overwrite their own latest recommendations and reports', () => {
+    expect(rulesContent).not.toContain("existing().status != 'completed'");
+    expect(rulesContent).toContain('match /recommendations/{recId}');
+    expect(rulesContent).toContain('match /reports/{reportId}');
+    expect(rulesContent).toContain('bharathichavakula6@gmail.com');
+    expect(rulesContent).toContain('(incoming().createdAt == request.time || incoming().createdAt == existing().createdAt)');
+  });
+
+  it('guards resource == null on owner-prefixed student document gets and protects health ping', () => {
+    expect(rulesContent).toContain('match /test/connection {\n      allow get: if true;\n    }');
+    expect(rulesContent).toContain("(resource == null && isSignedIn() && attemptId.matches('^' + request.auth.uid + '_.*'))");
+    expect(rulesContent).toContain("(resource == null && isSignedIn() && resultId.matches('^' + request.auth.uid + '_.*'))");
+    expect(rulesContent).toContain("(resource == null && isSignedIn() && roadmapId.matches('^' + request.auth.uid + '_.*'))");
+    expect(rulesContent).toContain("(resource == null && isSignedIn() && consentId.matches('.*_' + request.auth.uid + '$'))");
+  });
+
+  it('makes ai_usage append-only and isolates reads to owner or admin', () => {
+    const aiUsageIdx = rulesContent.indexOf('match /ai_usage/');
+    const aiUsageSection = rulesContent.slice(aiUsageIdx);
+    expect(aiUsageSection).toContain('allow get: if isValidId(usageId) && resource != null && (isAdmin() || isOwner(existing().userUid));');
+    expect(aiUsageSection).toContain('allow list: if isAdmin() || (isSignedIn() && resource.data.userUid == request.auth.uid);');
+    expect(aiUsageSection).toContain('allow update, delete: if false;');
+  });
+
+  it('restricts counselor_feedback creation to active verified counselors assigned to the student', () => {
+    const fbIdx = rulesContent.indexOf('match /counselor_feedback/');
+    const fbSection = rulesContent.slice(fbIdx, rulesContent.indexOf('match /audit_logs/'));
+    expect(fbSection).toContain('isCounselor()');
+    expect(fbSection).toContain('canAccessStudent(incoming().studentUid)');
+    expect(fbSection).toContain("incoming().diff(existing()).affectedKeys().hasOnly(['feedbackText', 'recommendedNextSteps', 'updatedAt'])");
+  });
 });

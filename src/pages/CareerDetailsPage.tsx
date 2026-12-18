@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -53,6 +53,11 @@ export function CareerDetailsPage({
   const [aiResponse, setAiResponse] = useState<UnifiedAIResponse | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAiResponse(null);
+    setAiError(null);
+  }, [career?.id]);
 
   if (!career) {
     return (
